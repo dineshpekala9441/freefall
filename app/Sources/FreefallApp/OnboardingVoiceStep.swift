@@ -33,11 +33,10 @@ extension OnboardingView {
             if state.voiceOn {
                 HStack(spacing: 12) {
                     OBSegments(label: "Reply voice", options: [(SpeechSettings.Engine.system, "On this Mac"), (.openai, "OpenAI")],
-                               selection: Binding(get: { state.chatGPTOnly ? .system : state.voiceEngine }, set: { e in
+                               selection: Binding(get: { state.voiceEngine }, set: { e in
                                    state.voiceEngine = e
                                    state.voiceName = ""
                                }))
-                        .disabled(state.chatGPTOnly)
                     Button { state.playTestReply() } label: {
                         Label("Play a test reply", systemImage: "speaker.wave.2.fill").labelStyle(.titleAndIcon)
                     }
@@ -51,7 +50,7 @@ extension OnboardingView {
     }
 
     var voiceNote: String {
-        if state.chatGPTOnly || state.voiceEngine == .system { return "Spoken on this Mac. Nothing leaves it." }
+        if state.voiceEngine == .system { return "Spoken on this Mac. Nothing leaves it." }
         return state.keyIsSaved("OPENAI_API_KEY")
             ? "Each reply's text goes to OpenAI." : "Needs an OpenAI key. Until then it speaks on this Mac."
     }
@@ -62,10 +61,7 @@ extension OnboardingView {
         VStack(alignment: .leading, spacing: 6) {
             Text("Speech to text").font(.system(.headline)).foregroundStyle(OB.ink)
                 .obLabel("Speech to text").accessibilityAddTraits(.isHeader)
-            if state.chatGPTOnly {
-                Text("ChatGPT mode uses on-device speech recognition. You can also type or download a local voice model.")
-                    .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
-            } else if !speech.available {
+            if !speech.available {
                 Text("On-device speech needs Python 3.12 or 3.13 in this brain. You can still use the cloud, or set it up later in Settings > Voice.")
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             } else if speech.needsRuntime {
@@ -87,8 +83,7 @@ extension OnboardingView {
     }
 
     var speechNote: String {
-        if state.chatGPTOnly { return "Only the text of your request goes to ChatGPT. Live mode is disabled." }
-        return state.speechModel.isEmpty
+        state.speechModel.isEmpty
             ? "Nothing downloads until you pick a model. You can continue without one and pick it later in Settings > Voice."
             : "Your voice stays on this Mac, so Live mode stays off. The text of what you say still goes to your model."
     }
@@ -160,19 +155,18 @@ extension OnboardingView {
                 .font(.system(size: 15, weight: .semibold)).foregroundStyle(on ? OB.accentText : OB.ink2)
                 .frame(width: 22).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.chatGPTOnly ? "Apple on-device speech" : "Cloud").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                Text(state.chatGPTOnly ? "No download. When supported, macOS transcribes your voice on this Mac." : "No download. Your voice goes with your request, to the companies you agreed to.")
+                Text("Cloud").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
+                Text("No download. Your voice goes with your request, to the companies you agreed to.")
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             if on {
-                OBStatusTag(on: true, onText: "In use").obLabel(state.chatGPTOnly ? "Apple on-device speech recognition: in use" : "Cloud speech to text: in use")
+                OBStatusTag(on: true, onText: "In use").obLabel("Cloud speech to text: in use")
             } else {
                 Button("Use") { state.speechModel = "" }
                     .buttonStyle(OBSecondaryButton())
-                    .obControl(state.chatGPTOnly ? "Use Apple on-device speech" : "Use cloud speech to text",
-                               hint: state.chatGPTOnly ? "Uses supported macOS on-device speech recognition" : "Sends your voice with your request instead of keeping it on this Mac")
+                    .obControl("Use cloud speech to text", hint: "Sends your voice with your request instead of keeping it on this Mac")
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)

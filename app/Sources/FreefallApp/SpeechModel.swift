@@ -121,7 +121,7 @@ struct SpeechRecognitionSection: View {
     var body: some View {
         Section(header: FormHeader("Speech recognition")) {
             Picker("Understand speech with", selection: $state.speechModel) {
-                Text(state.chatGPTOnly ? "Apple on-device speech" : "Cloud").tag("")
+                Text("Cloud").tag("")
                 ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
                     Text($0.name + " (on this Mac)").tag($0.id)
                 }
@@ -174,8 +174,7 @@ struct SpeechRecognitionSection: View {
     }
 
     var note: String {
-        if state.chatGPTOnly { return "Speech is recognized on this Mac. Only your request text goes to ChatGPT." }
-        return state.speechModel.isEmpty
+        state.speechModel.isEmpty
             ? "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
             : "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model."
     }
