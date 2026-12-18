@@ -786,6 +786,7 @@ class ChatGPTProvider:
         argv: list[str] | None = None,
         transport_factory: Callable[[list[str], str | None], Transport] | None = None,
         turn_timeout_s: float = 90.0,
+        single_batch: bool = False,
     ):
         self.model = "" if model in ("", "default") else model
         self.name = f"chatgpt:{self.model or 'default'}"
@@ -795,6 +796,7 @@ class ChatGPTProvider:
         self._argv = argv
         self._factory = transport_factory
         self.turn_timeout_s = turn_timeout_s
+        self.single_batch = single_batch
         self.timing = StreamTiming()
 
     def _launch(self) -> list[str]:
@@ -917,6 +919,11 @@ class ChatGPTProvider:
                             sent_lines += 1
                             yield Delta(line + "\n", attempt_len, attempt)
                             attempt_len += len(line) + 1
+                        # The app requests one complete tool batch per frame.
+                        # The next step needs a new observation, not the CLI's
+                        # closing prose. The finally block releases this turn.
+                        if self.single_batch and lines and turn_id:
+                            return
                         continue
                     await self._deny(client, msg)
                     raise ProviderError(
@@ -993,4 +1000,5 @@ def create(model: str, config: Any) -> ChatGPTProvider:
         codex_bin=find_codex(config),
         workdir=str(data_dir / "chatgpt-workdir"),
         effort=getattr(config, "codex_effort", "low"),
+        single_batch=getattr(config, "chatgpt_only", False),
     )

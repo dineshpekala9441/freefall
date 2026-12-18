@@ -20,8 +20,8 @@ import Testing
             var finished = false
             synth.write(u) { buffer in
                 guard !finished else { return }
-                guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 else {
-                    finished = true  // an empty buffer marks the end
+                guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 1 else {
+                    finished = true  // macOS may end with a one-frame marker instead of an empty buffer
                     done.resume()
                     return
                 }
@@ -42,6 +42,17 @@ import Testing
             }
         }
         return (frames, rate, peak)
+    }
+
+    @Test func bilingualRepliesUseTheDominantScript() async throws {
+        guard AVSpeechSynthesisVoice.speechVoices().contains(where: { $0.language.hasPrefix("te-") }) else { return }
+        let speech = SystemSpeech()
+        let english = try #require(speech.utterance("The Telugu word ఆపు means stop."))
+        #expect(english.voice == nil)
+        let telugu = try #require(speech.utterance("మీకు ఎలా సహాయం చేయగలను?"))
+        #expect(telugu.voice?.language.hasPrefix("te-") == true)
+        let audio = await Self.render(telugu, to: nil)
+        #expect(audio.frames > 0 && audio.peak > 0.01)
     }
 
     @Test func onDeviceVoiceRendersTheReply() async throws {

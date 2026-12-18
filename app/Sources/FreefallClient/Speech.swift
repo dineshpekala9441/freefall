@@ -63,6 +63,9 @@ public final class SystemSpeech: SpeechEngine {
     let synth = AVSpeechSynthesizer()
     let voice: AVSpeechSynthesisVoice?
     let rate: Float
+    private lazy var teluguVoice = AVSpeechSynthesisVoice.speechVoices()
+        .filter { $0.language.hasPrefix("te-") }
+        .max { $0.quality.rawValue < $1.quality.rawValue }
 
     public init(voice: String? = nil, rate: Double = 0.5) {
         self.voice = voice.flatMap { AVSpeechSynthesisVoice(identifier: $0) }
@@ -76,11 +79,10 @@ public final class SystemSpeech: SpeechEngine {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return nil }
         let u = AVSpeechUtterance(string: t)
-        if t.unicodeScalars.contains(where: { (0x0C00...0x0C7F).contains($0.value) }) {
-            u.voice = AVSpeechSynthesisVoice.speechVoices().first { $0.language.hasPrefix("te-") } ?? voice
-        } else {
-            u.voice = voice
-        }
+        // A quoted word should not switch the voice for an entire sentence.
+        let telugu = t.unicodeScalars.filter { (0x0C00...0x0C7F).contains($0.value) }.count
+        let latin = t.unicodeScalars.filter { (65...90).contains($0.value) || (97...122).contains($0.value) }.count
+        u.voice = telugu > 0 && telugu >= latin ? (teluguVoice ?? voice) : voice
         u.rate = rate
         return u
     }

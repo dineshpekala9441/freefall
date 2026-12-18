@@ -17,9 +17,11 @@ import Testing
 
     /// A capturer on SecureFieldMaskTests' 80x60 pt area, nothing to mask,
     /// whose stream and last frame are both `quiet` seconds old.
-    func capturer(quiet: Double, answer: Bool = true) throws -> (ScreenCapturer, Box) {
+    func capturer(quiet: Double, answer: Bool = true, fast: Bool = false) throws -> (ScreenCapturer, Box) {
         let box = Box()
-        let c = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { box.frames.append($0) }
+        var options = CaptureOptions()
+        if fast { options.maxFPS = 6 }
+        let c = ScreenCapturer(options: options, clock: SessionClock()) { box.frames.append($0) }
         c.display = SecureFieldMaskTests.area
         c.fullDisplay = SecureFieldMaskTests.area
         c.secureFields = { _ in .mask([]) }
@@ -37,6 +39,15 @@ import Testing
 
     /// Wait until what the capture queue was given has run.
     func drain(_ c: ScreenCapturer) { c.queue.sync {} }
+
+    @Test func fastRefreshUsesTheFilteredSnapshotAndCoalescesRequests() async throws {
+        let (c, box) = try capturer(quiet: 0.2, fast: true)
+        c.requestRefresh()
+        c.requestRefresh()
+        try await Task.sleep(nanoseconds: 250_000_000)
+        drain(c)
+        #expect(box.asked == 1 && box.frames.count == 1)
+    }
 
     @Test func aSilentStreamGetsAFreshPictureAsAHeartbeat() throws {
         let (c, box) = try capturer(quiet: 1.5)

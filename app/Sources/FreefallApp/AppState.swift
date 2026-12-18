@@ -355,6 +355,7 @@ final class AppState: ObservableObject {
     private var localVoiceGeneration = UUID()
     private var localVoiceTask: Task<Void, Never>?
     private var localVoiceStreaming = false
+    private var localVoiceStopOnly = false
     private var localVoiceWaitingUntil: TimeInterval = 0
     private var localVoiceResumeAt: TimeInterval = 0
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
@@ -1058,8 +1059,9 @@ final class AppState: ObservableObject {
         }
         s.events.liveTranscript = { [weak self, weak s] transcript in
             guard let self, self.session === s, self.localLive, transcript.role == "user" else { return }
-            if transcript.final == false, self.speed >= 0.75, self.localVoiceStreaming {
-                self.localVoice.preferShortPause()
+            if transcript.final == false, self.localVoiceStreaming, !self.localVoiceStopOnly {
+                self.liveDetail = String(transcript.text.suffix(65))
+                if transcript.quick == true, self.speed >= 0.75 { self.localVoice.preferShortPause() }
             } else if transcript.final == true {
                 self.localVoiceWaitingUntil = 0
                 self.refreshLocalLiveDetail()
@@ -1500,19 +1502,20 @@ final class AppState: ObservableObject {
         guard let session, status == .connected, chatGPTOnly, disclosureAccepted else {
             endLive(notify: false); return
         }
-        // Keep listening while the planner works so a spoken stop or correction
-        // can interrupt it. Suppress speaker bleed during on-device playback.
-        if session.isSpeakingOnDevice || localVoiceTask != nil || now < localVoiceWaitingUntil
-            || (localLiveModel == nil && current != nil) {
+        // Include the room echo and VAD pre-roll. Once an utterance overlaps
+        // playback it stays stop-only even if playback ends mid-utterance.
+        if session.isSpeakingOnDevice { localVoiceResumeAt = now + 0.45 }
+        let overlap = now < localVoiceResumeAt
+        if localVoiceTask != nil || now < localVoiceWaitingUntil
+            || (localLiveModel == nil && (current != nil || overlap)) {
             if localVoiceStreaming {
                 session.cancelAudio()
                 localVoiceStreaming = false
             }
             localVoice.reset()
-            if session.isSpeakingOnDevice { localVoiceResumeAt = now + 0.12 }
+            localVoiceStopOnly = false
             return
         }
-        guard now >= localVoiceResumeAt else { return }
         if let model = localLiveModel {
             // Only the app-owned, authenticated local brain may receive PCM,
             // and it must explicitly report the selected on-device recognizer.
@@ -1521,6 +1524,8 @@ final class AppState: ObservableObject {
                 overlay.model.showError("Local speech model unavailable")
                 return
             }
+            if !localVoice.isRecording && !localVoiceStreaming { localVoiceStopOnly = false }
+            localVoiceStopOnly = localVoiceStopOnly || overlap
             let update = localVoice.ingest(chunk)
             switch update {
             case .waiting:
@@ -1534,8 +1539,11 @@ final class AppState: ObservableObject {
                 return
             case .audio(let audio):
                 if !localVoiceStreaming {
-                    session.resumeInput()
-                    session.beginTalk()
+                    if !localVoiceStopOnly {
+                        session.resumeInput()
+                        liveDetail = "Hearing you…"
+                    }
+                    session.beginTalk(stopOnly: localVoiceStopOnly)
                     localVoiceStreaming = true
                 }
                 audioSeq &+= 1
@@ -1543,15 +1551,19 @@ final class AppState: ObservableObject {
             case .finished(let recording, let tail):
                 let audio = localVoiceStreaming ? tail : recording
                 if !localVoiceStreaming {
-                    session.resumeInput()
-                    session.beginTalk()
+                    if !localVoiceStopOnly { session.resumeInput() }
+                    session.beginTalk(stopOnly: localVoiceStopOnly)
                 }
                 audioSeq &+= 1
                 session.sendAudio(audio, seq: audioSeq)
                 localVoiceStreaming = false
-                localVoiceWaitingUntil = now + 5
-                liveDetail = "Recognizing with \(LocalSpeechModel.named(model)?.name ?? "local speech model")"
-                session.endAudio(localLive: true)
+                if !localVoiceStopOnly {
+                    localVoiceWaitingUntil = now + 5
+                    liveDetail = "Recognizing with \(LocalSpeechModel.named(model)?.name ?? "local speech model")"
+                } else {
+                    refreshLocalLiveDetail()
+                }
+                session.endAudio(localLive: true, stopOnly: localVoiceStopOnly)
             }
             return
         }
@@ -1585,6 +1597,7 @@ final class AppState: ObservableObject {
         localVoiceTask = nil
         if localVoiceStreaming { session?.cancelAudio() }
         localVoiceStreaming = false
+        localVoiceStopOnly = false
         localVoice.reset()
         localVoiceWaitingUntil = 0
         localVoiceResumeAt = 0

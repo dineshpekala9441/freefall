@@ -22,6 +22,7 @@ import shutil
 import sys
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -354,6 +355,11 @@ def language(supported: tuple[str, ...]) -> str:
     return supported[0]
 
 
+# A single extra worker overlaps the two independent ONNX sessions.
+# _run serializes utterances so a draft and a final never compete.
+_english_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="english-asr")
+
+
 class Model:
     def __init__(self, spec: str):
         import numpy as np
@@ -376,8 +382,11 @@ class Model:
     def bilingual(self, wave) -> str:
         from .utterance import is_stop
 
-        english = self.english.with_timestamps().recognize(wave, sample_rate=RATE)
-        telugu = self.asr.with_timestamps().recognize(wave, sample_rate=RATE)
+        pending = _english_worker.submit(self.english.with_timestamps().recognize, wave, sample_rate=RATE)
+        try:
+            telugu = self.asr.with_timestamps().recognize(wave, sample_rate=RATE)
+        finally:
+            english = pending.result()
         # A short stop word can sound like an app name in the other language.
         for result in (english, telugu):
             if is_stop(result.text):

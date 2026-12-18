@@ -128,7 +128,8 @@
       "properties": {
         "pointer": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
           "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
-        "local_live": {"type": "boolean", "description": "Hands-free utterance from the authenticated Mac client."}
+        "local_live": {"type": "boolean", "description": "Hands-free utterance from the authenticated Mac client."},
+        "stop_only": {"type": "boolean", "description": "Playback overlap. Discard every request except stop."}
       },
       "examples": [{}, {"pointer": {"x": 15, "y": 20}, "local_live": true}]
     },
@@ -531,7 +532,7 @@
     "LiveTranscript": {
       "x-events": ["live.transcript"], "x-direction": "brain-to-client", "x-swift": "LiveTranscript",
       "type": "object", "required": ["role", "text"], "additionalProperties": false,
-      "properties": {"role": {"enum": ["user", "agent"]}, "text": {"type": "string"}, "final": {"type": "boolean"}},
+      "properties": {"role": {"enum": ["user", "agent"]}, "text": {"type": "string"}, "final": {"type": "boolean"}, "quick": {"type": "boolean"}},
       "examples": [{"role": "agent", "text": "Opening the search field", "final": false}]
     },
     "LiveActivity": {

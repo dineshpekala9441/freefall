@@ -12,6 +12,7 @@ public struct LocalVoiceEndpoint {
 
     private var preRoll: [Data] = []
     private var recording = Data()
+    public var isRecording: Bool { !recording.isEmpty }
     private var onset: [Bool] = []
     private var noiseDB = -56.0
     private var shortcut = false

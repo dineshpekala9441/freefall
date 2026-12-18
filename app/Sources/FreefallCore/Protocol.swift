@@ -237,6 +237,7 @@ public struct LiveTranscript: Codable, Equatable, Sendable {
     public var role: String  // user | agent
     public var text: String
     public var final: Bool?
+    public var quick: Bool? = nil
 }
 
 public struct LiveActivity: Codable, Equatable, Sendable {

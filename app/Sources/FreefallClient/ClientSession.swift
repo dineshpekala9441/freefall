@@ -548,6 +548,7 @@ public final class ClientSession {
     }
 
     let talk = TalkAudio()
+    private var suppressPlaybackCaptions = false
     /// The kept recording (tests).
     var talkPCM: Data { talk.copy }
     var saidOnDeviceNotice = false
@@ -587,22 +588,26 @@ public final class ClientSession {
     }
 
     /// Push to talk pressed (not Live, which streams continuously).
-    public func beginTalk() {
-        talk.begin(keeping: config.onDeviceSpeech != nil)
+    public func beginTalk(stopOnly: Bool = false) {
+        suppressPlaybackCaptions = stopOnly
+        if !stopOnly { capturer?.requestRefresh() }
+        talk.begin(keeping: !stopOnly && config.onDeviceSpeech != nil)
     }
 
     /// Push to talk released. Carries the pointer at that moment, so a spoken
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.
-    public func endAudio(localLive: Bool = false) {
+    public func endAudio(localLive: Bool = false, stopOnly: Bool = false) {
         struct End: Encodable {
             let pointer: ClientState.Point
             let local_live: Bool?
+            let stop_only: Bool?
         }
         talk.end()
         let p = Displays.pointer
         let pointer = ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())
-        send(EventType.inputAudioEnd, End(pointer: pointer, local_live: localLive ? true : nil))
+        if stopOnly { _ = talk.take() }
+        send(EventType.inputAudioEnd, End(pointer: pointer, local_live: localLive ? true : nil, stop_only: stopOnly ? true : nil))
     }
 
     /// Discard a partial local utterance without submitting it as a task.
@@ -979,12 +984,16 @@ public final class ClientSession {
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
-                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+                if t.role == "user" {
+                    if t.final != false || (!suppressPlaybackCaptions && !isSpeakingOnDevice) {
+                        overlay?.model.transcript(t.text)
+                    }
+                } else { overlay?.model.say(t.text) }
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
             if let a = try? env.payload(LiveActivity.self) {
-                if a.interrupted == true { voice.flush() }
+                if a.interrupted == true { voice.flush(); stopSpeaking() }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
@@ -1349,6 +1358,7 @@ public final class ClientSession {
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
+        if out.ok, queue.isEmpty { capturer?.requestRefresh() }
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
         // The local note may name another app: log and show it, never send it.
         // While the model may see Freefall the pill can land in a frame, so

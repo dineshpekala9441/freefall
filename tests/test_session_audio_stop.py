@@ -134,3 +134,51 @@ def test_new_speech_never_answers_a_confirmation():
             await session.close()
 
     asyncio.run(run())
+
+
+def test_playback_can_only_trigger_stop():
+    async def run():
+        events = []
+
+        async def send(raw):
+            events.append(json.loads(raw))
+
+        session = Session(Config(stt="indic:te", chatgpt_only=True), ws=SimpleNamespace(send=send))
+        session.owner = True
+        try:
+            for utterance in ("Open Calculator", "yes", "scroll down", "క్రోమ్ open చేయి"):
+                await session.listen(b"", transcript=utterance, stop_only=True, local_live=True)
+                assert session.current is None and not events
+            await session.listen(b"", transcript="ఆపు", stop_only=True, local_live=True)
+            assert session.status == "Paused"
+            assert any(e["type"] == "live.activity" and e["data"]["interrupted"] for e in events)
+        finally:
+            await session.close()
+
+    asyncio.run(run())
+
+
+def test_spoken_clarification_is_scoped_short_lived_and_one_shot():
+    async def run():
+        s = Session(Config(stt="indic:te", chatgpt_only=True))
+        s.owner = True
+        t = s.tasks.add("show my calendar", activate=True)
+        s.asked.add(t.id)
+        try:
+            s.await_answer(t, "which day?")
+            assert "which day?" in s.take_question(True, s.mode)
+            assert s.take_question(True, s.mode) is None
+            assert s.history == []
+            for spoken, mode in [(False, s.mode), (True, "drive")]:
+                s.await_answer(t, "which day?")
+                assert s.take_question(spoken, mode) is None
+            s.await_answer(t, "which day?")
+            s._voice_question = (s.clock.now() - 46, *s._voice_question[1:])
+            assert s.take_question(True, s.mode) is None
+            s.await_answer(t, "which day?")
+            await s.stop()
+            assert s.take_question(True, s.mode) is None
+        finally:
+            await s.close()
+
+    asyncio.run(run())

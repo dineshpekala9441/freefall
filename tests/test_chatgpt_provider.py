@@ -925,3 +925,27 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
         f"\nDONE CHECK: {len(cmds)} dry-run command(s) {[c['line'] for c in cmds]}, "
         f"{len(safety)} safety check(s) allow, final state {final['state']}"
     )
+
+
+def test_single_batch_finishes_before_closing_prose():
+    async def turn(t):
+        await t.from_codex.put(
+            {
+                "id": 7,
+                **note(
+                    "item/tool/call", callId="c", tool="freefall_commands", arguments={"lines": ["press cmd+t", "done"]}
+                ),
+            }
+        )
+        # No turn/completed event. The complete batch already arrived.
+
+    async def consume(p):
+        p.single_batch = True
+        p.turn_timeout_s = 1
+        chunks = [c async for c in p.stream(MSGS, images=[FRAME])]
+        await asyncio.sleep(0)  # let the fire-and-forget interrupt reach the transport
+        return chunks
+
+    chunks, t = run_memory(turn, consume)
+    assert chunks == ["press cmd+t\n", "done\n"]
+    assert any(m.get("method") == "turn/interrupt" for m in t.sent)

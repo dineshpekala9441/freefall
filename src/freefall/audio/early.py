@@ -97,6 +97,9 @@ class EarlyTranscriber:
     _valid: bool = False  # only quiet audio arrived after the snapshot
     _task: asyncio.Task | None = None
     _previewed: bool = False
+    captions: bool = False
+    _draft: asyncio.Task | None = None
+    _next_caption: int = 0
     _rest: bytes = b""  # an incomplete window carried to the next chunk
 
     @property
@@ -142,7 +145,35 @@ class EarlyTranscriber:
             and not self._valid
             and (self._task is None or self._task.done())
         ):
+            self._cancel_caption()
             self._start(audio() if callable(audio) else bytes(audio))
+        elif self.captions and self._heard and not self._silent and not callable(audio):
+            # At most one local draft at a time. Cap the window so long
+            # dictation cannot monopolize the recognizer as the pause arrives.
+            if self._draft is None and (self._task is None or self._task.done()):
+                samples = len(audio) // 2
+                if samples >= max(self._next_caption, self.rate * 4 // 5):
+                    self._next_caption = samples + int(self.rate * (0.7 if samples < 3 * self.rate else 1.4))
+                    window = bytes(audio[-self.rate * 2 * 5 :])
+                    self._draft = asyncio.create_task(self.stt.transcribe(window, self.rate))
+
+    def caption(self) -> str | None:
+        """Take a display-only hypothesis, never usable as a final command."""
+        task = self._draft
+        if task is None or not task.done():
+            return None
+        self._draft = None
+        if task.cancelled() or task.exception() or self._valid:
+            return None
+        return task.result()
+
+    def _cancel_caption(self) -> None:
+        if self._draft is not None:
+            if self._draft.done():
+                self.caption()
+            else:
+                self._draft.cancel()
+                self._draft = None
 
     def _start(self, pcm: bytes) -> None:
         try:
@@ -168,6 +199,7 @@ class EarlyTranscriber:
 
         None also when the early run failed: the caller then transcribes the
         whole recording, which reports any error the usual way."""
+        self._cancel_caption()
         task, valid = self._task, self._valid
         self._task, self._valid, self._snap_len = None, False, None
         if task is None:
@@ -193,6 +225,7 @@ class EarlyTranscriber:
 
     def cancel(self) -> None:
         """Drop any early run (the recording was discarded)."""
+        self._cancel_caption()
         task = self._task
         if task is not None:
             if task.done():

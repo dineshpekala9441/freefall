@@ -204,18 +204,40 @@ _TELUGU_APPS = {
     "ఫైండర్": "Finder",
     "క్యాలెండర్": "Calendar",
 }
-_TELUGU_SCROLL = re.compile(r"(కిందికి|క్రిందికి|కిందకు|పైకి) స్క్రోల్(?: చేయి| చెయ్| చేయండి)?")
-_TELUGU_OPEN = re.compile(r"(\S+) (?:తెరువు|తెరవండి|ఓపెన్ (?:చేయి|చెయ్|చేయండి))")
+_MAC_APPS = {name.casefold(): name for name in _TELUGU_APPS.values()}
+_MAC_APPS.update(_TELUGU_APPS)
+_MAC_APPS.update({"brave": "Brave Browser", "chrome": "Google Chrome"})
+_DO = r"(?:చేయి|చెయ్|చేయండి|చెయ్యి|chey|cheyyi|cheyi|cheyandi)"
+_TELUGU_SCROLL = re.compile(rf"(కిందికి|క్రిందికి|కిందకు|పైకి) (?:స్క్రోల్|scroll)(?: {_DO})?")
+_TELUGU_OPEN = re.compile(rf"(.+?) (?:తెరువు|తెరవండి|teravandi|teruvu|(?:ఓపెన్|open) {_DO})")
+_MAC_OPEN = re.compile(r"(?:open|ఓపెన్|launch|switch to) (.+)")
+_TELUGU_SHORTCUT = re.compile(rf"(.+?) {_DO}")
+_SHORTCUTS = {
+    "జూమ్ ఇన్": "zoom in",
+    "జూమ్ అవుట్": "zoom out",
+    "స్క్రోల్ డౌన్": "scroll down",
+    "స్క్రోల్ అప్": "scroll up",
+    "కొత్త ట్యాబ్ ఓపెన్": "new tab",
+    "కొత్త ట్యాబ్ open": "new tab",
+    "new tab ఓపెన్": "new tab",
+    "నెక్స్ట్ ట్యాబ్": "next tab",
+    "తర్వాతి ట్యాబ్": "next tab",
+    "మునుపటి ట్యాబ్": "previous tab",
+}
 
 
 def telugu_command(text: str) -> str:
-    phrase = " ".join(text.split()).rstrip(".!।")
-    if opened := _TELUGU_OPEN.fullmatch(phrase):
-        if app := _TELUGU_APPS.get(opened[1]):
+    phrase = " ".join(text.split()).rstrip(".!।").casefold()
+    if opened := _TELUGU_OPEN.fullmatch(phrase) or _MAC_OPEN.fullmatch(phrase):
+        if app := _MAC_APPS.get(opened[1]):
             return f"open {app}"
     if scroll := _TELUGU_SCROLL.fullmatch(phrase):
         return "scroll up" if scroll[1] == "పైకి" else "scroll down"
-    return text
+    if shortcut := _TELUGU_SHORTCUT.fullmatch(phrase):
+        phrase = shortcut[1]
+        if phrase in {"zoom in", "zoom out", "scroll up", "scroll down", "next tab", "previous tab"}:
+            return phrase
+    return _SHORTCUTS.get(phrase, text)
 
 
 def match(
@@ -239,7 +261,7 @@ def match(
         return None
     # Do this before stripping sentence punctuation: a final dot or ! may
     # belong to the address. Keep multi-part requests on the planner path.
-    if resolve_platform(platform) == "macos" and any("\u0c00" <= char <= "\u0c7f" for char in text):
+    if resolve_platform(platform) == "macos" and len(text) <= 100:
         text = telugu_command(text)
     request = _POLITE.sub("", text.strip())
     if please := _PLEASE_SUFFIX.search(request):
