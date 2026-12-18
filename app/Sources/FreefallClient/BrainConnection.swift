@@ -18,6 +18,10 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public init(url: URL) { self.url = url }
 
     public func connect() {
+        guard BrainLaunch.sessionURL(url.absoluteString) != nil else {
+            DispatchQueue.main.async { self.onClose?("Brain connections require local ws:// or secure wss://") }
+            return
+        }
         let t = session.webSocketTask(with: url)
         t.maximumMessageSize = 16 << 20
         task = t
@@ -76,6 +80,13 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
     public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {
         isOpen = true
         DispatchQueue.main.async { self.onOpen?() }
+    }
+
+    public func urlSession(_ session: URLSession, task: URLSessionTask,
+                           willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                           completionHandler: @escaping (URLRequest?) -> Void) {
+        // The configured brain is the only endpoint authorized to receive frames.
+        completionHandler(nil)
     }
 
     public func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,

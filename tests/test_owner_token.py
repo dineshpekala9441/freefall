@@ -14,7 +14,15 @@ from test_server import client, send
 from ws_test_server import APP_OWNER_TOKEN, owner_fields, socket_dir, ws_connection
 
 from freefall.config import Config
-from freefall.server import OWNER_APP_ROLE, OWNER_BRAIN_ROLE, OWNER_TOKEN_ENV, Hub, owner_proof, take_owner_token
+from freefall.server import (
+    OWNER_APP_ROLE,
+    OWNER_BRAIN_ROLE,
+    OWNER_TOKEN_ENV,
+    Hub,
+    ServerConfigurationError,
+    owner_proof,
+    take_owner_token,
+)
 from freefall.server.session import LiveStartError, Session
 
 STRANGERS = [
@@ -204,12 +212,19 @@ def test_the_owner_token_leaves_the_environment_and_the_session_data(monkeypatch
     monkeypatch.setenv(OWNER_TOKEN_ENV, APP_OWNER_TOKEN)
     assert take_owner_token() == APP_OWNER_TOKEN
     assert OWNER_TOKEN_ENV not in __import__("os").environ  # programs the brain starts never see it
-    monkeypatch.setenv(OWNER_TOKEN_ENV, "short")
-    assert take_owner_token() is None  # too short to be the app's random token
+    assert take_owner_token() is None  # unset means a deliberately standalone brain
     hub = Hub(Config(), owner_token=APP_OWNER_TOKEN)
     data = {**owner_fields(), "owner_token": APP_OWNER_TOKEN, "modes": ["dry-run"]}
     assert hub.is_owner(data)
     assert data == {"modes": ["dry-run"]}  # never stored or logged with the rest
+
+
+@pytest.mark.parametrize("token", ["", "short", "x" * 31, "x" * 32 + "\n", "é" * 32])
+def test_invalid_owner_token_never_falls_back_to_a_standalone_brain(monkeypatch, token):
+    monkeypatch.setenv(OWNER_TOKEN_ENV, token)
+    with pytest.raises(ServerConfigurationError, match="invalid brain owner token"):
+        take_owner_token()
+    assert OWNER_TOKEN_ENV not in __import__("os").environ
 
 
 def test_without_an_owner_token_no_client_is_the_owner():

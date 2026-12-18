@@ -281,6 +281,32 @@ def test_region_freshness():
     s.tasks.close()
 
 
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.0.2.1", "example.invalid", ""])
+def test_brain_refuses_non_loopback_bindings_before_opening_a_socket(host, monkeypatch):
+    from freefall import server
+
+    def unexpected_socket(*args):
+        pytest.fail("unsafe address reached socket creation")
+
+    monkeypatch.setattr(server, "socket_path", unexpected_socket)
+    with pytest.raises(server.ServerConfigurationError, match="loopback"):
+        asyncio.run(server.serve(host, 0, Config()))
+
+
+@pytest.mark.parametrize("host, expected", [("localhost", "127.0.0.1"), ("127.0.0.1", "127.0.0.1"), ("::1", "::1")])
+def test_brain_accepts_loopback_bindings(host, expected):
+    from freefall.server import validate_listen_host
+
+    assert validate_listen_host(host) == expected
+
+
+def test_cli_refuses_non_loopback_brain(capsys):
+    from freefall.cli import main
+
+    assert main(["serve", "--host", "0.0.0.0", "--provider", "fake:demo"]) == 2
+    assert "loopback" in capsys.readouterr().err
+
+
 def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
     from pathlib import Path
     from websockets.asyncio.client import connect

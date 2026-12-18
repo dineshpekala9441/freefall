@@ -13,6 +13,10 @@ on:
 # Scorecard's result signing allows nothing at the top level but permissions.
 permissions: {}
 
+concurrency:
+  group: scorecard-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   scorecard:
     name: scorecard

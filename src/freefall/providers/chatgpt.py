@@ -498,8 +498,10 @@ class ProcessTransport(Transport):
         self._err_task = asyncio.create_task(self._drain_stderr())
 
     async def _drain_stderr(self) -> None:
-        assert self.proc and self.proc.stderr
-        while line := await self.proc.stderr.readline():
+        if self.proc is None or self.proc.stderr is None:
+            return
+        stderr = self.proc.stderr
+        while line := await stderr.readline():
             self._err.append(line.decode("utf-8", "replace").rstrip())
 
     def stderr_tail(self) -> str:
@@ -515,10 +517,12 @@ class ProcessTransport(Transport):
             raise ProviderError("the Codex CLI closed its input") from exc
 
     async def recv(self) -> dict | None:
-        assert self.proc and self.proc.stdout
+        if self.proc is None or self.proc.stdout is None:
+            raise ProviderError("the Codex CLI is not running")
+        stdout = self.proc.stdout
         while True:
             try:
-                line = await self.proc.stdout.readline()
+                line = await stdout.readline()
             except (ValueError, asyncio.LimitOverrunError):
                 continue  # an oversized line: skip it rather than stall
             if not line:

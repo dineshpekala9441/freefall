@@ -37,7 +37,7 @@ def unreliable(text: str, chunk: int, seed: int, restart_after: int | None = Non
     turn. Seeded, so a test sees the same order every run."""
     import random
 
-    rng = random.Random(seed)
+    rng = random.Random(seed)  # noqa: S311 - deterministic test transport
     parts = [Delta(text[i : i + chunk], i) for i in range(0, len(text), chunk)]
     out: list[Delta] = []
     for p in parts:

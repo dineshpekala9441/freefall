@@ -335,7 +335,7 @@ def replay(args) -> dict:
     whether it ended before that (a cut-off: the rest of the request is lost)."""
     from freefall.audio.vad import EnergyVAD
 
-    rng = random.Random(args.seed)
+    rng = random.Random(args.seed)  # noqa: S311 - reproducible benchmark
     step = int(RATE * CHUNK_S) * 2
     out: dict = {}
     for name, (heard, speech) in replay_cases().items():
@@ -620,7 +620,7 @@ async def _run_all(args) -> dict:
         dispatch.SCRIPTED_VENDORS.clear()  # this process drives only the simulated fixture
     except (ImportError, AttributeError):
         pass
-    rng = random.Random(args.seed)
+    rng = random.Random(args.seed)  # noqa: S311 - reproducible benchmark
     stt_holder: dict = {}
     session_mod.make_stt = lambda spec, cfg: stt_holder["stt"]  # the stand-in, for this process only
     overrides = {"provider": "fake:scripted", "decider": "fake", "runs_dir": str(runs_dir), "stt": "fake:"}

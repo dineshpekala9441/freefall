@@ -35,7 +35,7 @@ cargo commands). It stops at the first problem:
 | Python | `make ci-python` | every test, with line coverage at or above the floor in the Makefile (macOS) |
 | Rust | `make ci-rust` | `cargo clippy -D warnings` (also for the Windows backends), every client test |
 | Swift | `make ci-swift` | `swift build` and `swift test` (macOS only) |
-| Security | `make ci-security` | gitleaks on the full history; pip-audit on every pin and lock; cargo-deny (advisories, licenses, crates.io only); actionlint, zizmor and the workflow policy; the leak scan |
+| Security | `make ci-security` | gitleaks on all available Git refs; pip-audit with PyPI and OSV on every pin and all locks; cargo-deny (all features, advisories, licenses, crates.io only); Ruff security rules on Python source and scripts; actionlint, zizmor and the workflow policy; the leak scan |
 
 `make fmt` formats Python and Rust and applies the safe lint fixes. The tools
 are pinned and checksum-verified into `.tools/` by `scripts/ci/tools.sh`
@@ -49,6 +49,11 @@ when needed. The standalone `make ci-leaks` and `make ci-conflicts` scans
 use an existing project interpreter or Python 3.11+ on the path.
 `make ci-workflows` checks the tool selection. To run just that check
 offline, use `sh scripts/ci/test_tools.sh`.
+
+`make ci-source-security` uses Ruff's flake8-bandit rules. Exception-handling
+and general argument-list subprocess warnings are handled in code review and
+CodeQL. Any additional suppression must explain the safe input or context at
+the specific location.
 
 Workflow policy (checked by `make ci-workflows`): no `pull_request_target`,
 every action pinned by full commit SHA, a read-only token by default, a

@@ -300,9 +300,14 @@ public enum BrainLaunch {
         guard let components = URLComponents(string: trimmed),
               let scheme = components.scheme?.lowercased(), ["ws", "wss"].contains(scheme),
               let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil,
               components.fragment == nil,
               components.port.map({ (1...65535).contains($0) }) ?? true
         else { return nil }
+        // Screen and audio are sensitive. A remote brain must use TLS; a
+        // plain WebSocket is allowed only on the local machine (including SSH tunnels).
+        let localHost = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard scheme == "wss" || ["127.0.0.1", "localhost", "::1"].contains(localHost) else { return nil }
         return components.url
     }
 

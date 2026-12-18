@@ -3,7 +3,7 @@
 # Licenses: permissive only. Sources: crates.io only, no git dependencies.
 
 [graph]
-all-features = false
+all-features = true
 
 [advisories]
 version = 2
@@ -27,6 +27,10 @@ confidence-threshold = 0.9
 allow = [
   "MIT",
   "Apache-2.0",
+  # The optional PipeWire backend's build dependencies use these permissive licenses.
+  "BSD-3-Clause",
+  "ISC",
+  "Apache-2.0 WITH LLVM-exception",
   "Unicode-3.0",
   "Unlicense",
   # Independent JPEG Group License, permissive (FSF free); jpeg-encoder, Linux client.

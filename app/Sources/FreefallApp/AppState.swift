@@ -756,7 +756,7 @@ final class AppState: ObservableObject {
             return
         }
         guard let url = BrainLaunch.sessionURL(brainURL) else {
-            let why = "Enter a valid ws:// or wss:// address in Settings > Brain."
+            let why = "Enter a local ws:// or secure wss:// address in Settings > Brain."
             status = .unreachable(why)
             brainNote = why
             failPending(why)

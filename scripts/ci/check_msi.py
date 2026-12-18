@@ -127,7 +127,10 @@ def _read_msidll(msi: Path, dll=None) -> dict[str, Table]:
 
     def columns(db: int, name: str) -> list[str]:
         view, rec = handle(), handle()
-        ok(dll.MsiDatabaseOpenViewW(db, f"SELECT * FROM `{name}`", ctypes.byref(view)), name)
+        # Callers only pass identifiers from the fixed TABLES allowlist below.
+        if name not in TABLES:
+            raise ValueError("unexpected MSI table")
+        ok(dll.MsiDatabaseOpenViewW(db, f"SELECT * FROM `{name}`", ctypes.byref(view)), name)  # noqa: S608
         try:
             ok(dll.MsiViewGetColumnInfo(view, 0, ctypes.byref(rec)), "MsiViewGetColumnInfo")  # MSICOLINFO_NAMES
             try:
@@ -146,7 +149,7 @@ def _read_msidll(msi: Path, dll=None) -> dict[str, Table]:
     ok(dll.MsiOpenDatabaseW(str(msi), None, ctypes.byref(db)), f"MsiOpenDatabaseW {msi}")  # read only
     try:
         names = [r[0] for r in query(db.value, "SELECT `Name` FROM `_Tables`") if r[0] in TABLES]
-        return {n: [dict(zip(columns(db.value, n), r)) for r in query(db.value, f"SELECT * FROM `{n}`")] for n in names}
+        return {n: [dict(zip(columns(db.value, n), r)) for r in query(db.value, f"SELECT * FROM `{n}`")] for n in names}  # noqa: S608 - names filtered through TABLES above
     finally:
         dll.MsiCloseHandle(db)
 

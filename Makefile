@@ -197,7 +197,7 @@ PYTEST_ARGS := -p no:cacheprovider --basetemp .scratch/pytest-tmp
 GATE_PY = $(firstword $(wildcard $(PY)) $(wildcard $(TPY)/python) python3)
 LEAK_SCAN = $(GATE_PY) scripts/ci/gate.py leaks
 
-.PHONY: ci tools fmt ci-lint ci-style ci-types ci-schema ci-python ci-rust ci-swift ci-swift-lint ci-security ci-secrets ci-deps ci-workflows ci-leaks ci-conflicts
+.PHONY: ci tools fmt ci-lint ci-style ci-types ci-schema ci-python ci-rust ci-swift ci-swift-lint ci-security ci-secrets ci-deps ci-source-security ci-workflows ci-leaks ci-conflicts
 
 ci: ci-lint ci-schema ci-python ci-rust ci-swift ci-security
 	@echo "make ci: PASS"
@@ -262,22 +262,33 @@ ci-swift: ci-swift-lint
 		swift build --package-path app && app/scripts/test.sh; \
 	else echo "swift: macOS only, skipped on $$(uname -s)"; fi
 
-ci-security: ci-secrets ci-deps ci-workflows ci-leaks ci-conflicts
+ci-security: ci-secrets ci-deps ci-source-security ci-workflows ci-leaks ci-conflicts
 
 # Secrets anywhere in the git history (.gitleaksignore lists the reviewed false positives).
 ci-secrets: tools-gitleaks
-	$(TOOLS_BIN)/gitleaks detect --source . --no-banner --redact --exit-code 1
+	$(TOOLS_BIN)/gitleaks git --log-opts="--all" --no-banner --redact --exit-code 1 .
 
 # Known vulnerabilities: every exact Python pin (pyproject.toml, all platforms
-# and extras), the DMG's hashed brain lock, the CI tools' lock; then RustSec
+# and extras), both installers' hashed brain locks, the CI tools' lock; then RustSec
 # advisories, licenses and sources (crates.io only) with cargo-deny.
 ci-deps: tools-python tools-cargo-deny
 	$(TPY)/python scripts/ci/gate.py pins --out .scratch/ci/pins.txt
 	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip -r .scratch/ci/pins.txt
-	@if [ -f scripts/brain-lock.txt ]; then \
-		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/brain-lock.txt; fi
+	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/brain-lock.txt
+	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/brain-lock-windows.txt
 	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/ci/requirements-tools.txt
+	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip --vulnerability-service osv -r .scratch/ci/pins.txt
+	@for lock in scripts/brain-lock.txt scripts/brain-lock-windows.txt scripts/ci/requirements-tools.txt; do \
+		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip --vulnerability-service osv -r "$$lock" || exit $$?; \
+	done
 	PATH="$(TOOLCHAIN_BIN):$$PATH" $(TOOLS_BIN)/cargo-deny --manifest-path $(CLIENTS) --locked check
+
+# Python security rules: dangerous constructs, weak cryptography, insecure
+# deserialization, hardcoded credentials, shell execution, and more. Exception
+# handling and argv-based subprocess warnings require context; CodeQL and manual
+# review cover those rather than blanket warnings about every legitimate call.
+ci-source-security: tools-python
+	$(TPY)/ruff check --select S --ignore S110,S112,S603,S607 src scripts
 
 # Workflows: actionlint, zizmor, and our policy (no pull_request_target,
 # actions pinned by commit, read-only token by default, a timeout on every
@@ -285,7 +296,7 @@ ci-deps: tools-python tools-cargo-deny
 ci-workflows: tools-python tools-actionlint
 	@sh scripts/ci/test_tools.sh
 	$(TOOLS_BIN)/actionlint
-	$(TPY)/zizmor --no-progress --min-severity low .github
+	$(TPY)/zizmor --persona pedantic --no-progress --min-severity low .github
 	$(TPY)/python scripts/ci/gate.py workflows
 
 ci-leaks:
