@@ -269,7 +269,7 @@ final class AppState: ObservableObject {
 
     var speechSettings: SpeechSettings {
         SpeechSettings(enabled: voiceOn, engine: chatGPTOnly ? .system : voiceEngine,
-                       voice: chatGPTOnly || voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
+                       voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
     }
 
     /// The running session keeps its engine; swap it for the new settings.

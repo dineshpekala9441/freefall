@@ -92,8 +92,13 @@ public final class SystemSpeech: SpeechEngine {
     /// Installed voices for the Settings picker: (identifier, "Name (language)").
     public static var voices: [(id: String, name: String)] {
         AVSpeechSynthesisVoice.speechVoices()
-            .sorted { ($0.language, $0.name) < ($1.language, $1.name) }
-            .map { ($0.identifier, "\($0.name) (\($0.language))") }
+            .sorted { ($0.language, -$0.quality.rawValue, $0.name) < ($1.language, -$1.quality.rawValue, $1.name) }
+            .map { voice in
+                let name = voice.identifier.hasPrefix("com.apple.siri.natural.")
+                    ? "Siri \(voice.name)" : voice.name
+                let quality = voice.quality == .premium ? ", premium" : (voice.quality == .enhanced ? ", enhanced" : "")
+                return (voice.identifier, "\(name) (\(voice.language)\(quality))")
+            }
     }
 }
 

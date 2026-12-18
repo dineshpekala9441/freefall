@@ -3,6 +3,11 @@ import Testing
 @testable import FreefallCore
 
 @Suite struct ChatGPTPlanTests {
+    @Test func findsCodexBundledWithChatGPT() {
+        let bundled = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+        #expect(ChatGPTPlan.find(path: nil, home: "/h", isTrusted: { $0 == bundled }) == bundled)
+    }
+
     @Test func providerIsKeyFreeNotScriptedAndNotTheDefault() {
         let p = BrainLaunch.provider(named: ChatGPTPlan.providerName)
         #expect(p.vendor == "chatgpt" && p.keyAccount == nil && !p.scripted)
