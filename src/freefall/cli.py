@@ -1811,7 +1811,7 @@ def cmd_serve(args):
     try:
         host = validate_listen_host(args.host)
     except ServerConfigurationError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: cannot listen on {args.host}:{args.port}: {exc}", file=sys.stderr)
         return 2
 
     cfg = _config_from_args(args)

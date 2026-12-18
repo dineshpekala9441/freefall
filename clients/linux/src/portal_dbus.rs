@@ -15,9 +15,12 @@ use freefall_client_core::backend::{Capture, Frame, Input};
 use freefall_client_core::plan::PlannedEvent;
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{DisplayInfo, Mode};
-use zbus::blocking::Connection;
+use futures_lite::StreamExt;
 use zbus::proxy::CacheProperties;
-use zbus::zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue, Value};
+use zbus::{
+    Connection, DynamicType, ObjectPath, OwnedFd, OwnedObjectPath, OwnedVariant as OwnedValue, Proxy, Variant as Value,
+    block_on,
+};
 
 use crate::input::{self, Op};
 use crate::keysyms;
@@ -44,11 +47,12 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(120);
 
 impl Portal {
     pub fn connect() -> Result<Portal, String> {
-        let conn = zbus::blocking::connection::Builder::session()
-            .map_err(e)?
-            .method_timeout(CALL_TIMEOUT)
-            .build()
-            .map_err(e)?;
+        let conn = block_on(
+            zbus::connection::Builder::session()
+                .method_timeout(CALL_TIMEOUT)
+                .build(),
+        )
+        .map_err(e)?;
         Ok(Portal { conn, tokens: 0 })
     }
 
@@ -67,7 +71,7 @@ impl Portal {
         body: &B,
     ) -> Result<HashMap<String, OwnedValue>, String>
     where
-        B: serde::Serialize + zbus::zvariant::DynamicType,
+        B: serde::Serialize + DynamicType,
     {
         let unique = self
             .conn
@@ -75,29 +79,30 @@ impl Portal {
             .ok_or("no unique name on the session bus")?
             .to_string();
         let path = portal::request_path(&unique, token);
-        let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&self.conn)
-            .destination(DESTINATION)
-            .map_err(e)?
-            .path(path)
-            .map_err(e)?
-            .interface("org.freedesktop.portal.Request")
-            .map_err(e)?
-            .cache_properties(CacheProperties::No)
-            .build()
-            .map_err(e)?;
+        let proxy = block_on(
+            zbus::proxy::Builder::<Proxy>::new(&self.conn)
+                .destination(DESTINATION)
+                .path(path)
+                .interface("org.freedesktop.portal.Request")
+                .cache_properties(CacheProperties::No)
+                .build(),
+        )
+        .map_err(e)?;
         // Subscribe before the call so the Response can not be missed; wait
         // for it on a helper thread so a portal that never answers times out.
-        let mut responses = proxy.receive_signal("Response").map_err(e)?;
+        let mut responses = block_on(proxy.receive_signal("Response")).map_err(e)?;
         let (answer, answered) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("freefall-portal-response".into())
             .spawn(move || {
-                let _ = answer.send(responses.next());
+                let _ = answer.send(block_on(responses.next()));
             })
             .map_err(|err| format!("portal thread: {err}"))?;
-        self.conn
-            .call_method(Some(DESTINATION), OBJECT, Some(iface), method, body)
-            .map_err(e)?;
+        block_on(
+            self.conn
+                .call_method(Some(DESTINATION), OBJECT, Some(iface), method, body),
+        )
+        .map_err(e)?;
         let msg = match answered.recv_timeout(RESPONSE_TIMEOUT) {
             Ok(Some(msg)) => msg,
             Ok(None) => return Err("the portal went away".into()),
@@ -171,19 +176,17 @@ impl Portal {
         if private && stream.source_type.is_some_and(|t| t != portal::SOURCE_WINDOW) {
             return Err("Private mode needs a window, and a whole screen was picked".into());
         }
-        let fd: OwnedFd = self
-            .conn
-            .call_method(
-                Some(DESTINATION),
-                OBJECT,
-                Some(SC),
-                "OpenPipeWireRemote",
-                &(&handle, Options::new()),
-            )
-            .map_err(e)?
-            .body()
-            .deserialize()
-            .map_err(e)?;
+        let fd: OwnedFd = block_on(self.conn.call_method(
+            Some(DESTINATION),
+            OBJECT,
+            Some(SC),
+            "OpenPipeWireRemote",
+            &(&handle, Options::new()),
+        ))
+        .map_err(e)?
+        .body()
+        .deserialize()
+        .map_err(e)?;
         Ok(PortalSession {
             conn: self.conn,
             handle: session,
@@ -194,11 +197,15 @@ impl Portal {
 }
 
 fn parse_streams(v: &Value) -> Vec<Stream> {
-    let v = if let Value::Value(inner) = v { &**inner } else { v };
+    let v = if let Value::Variant(inner) = v { &**inner } else { v };
     let Value::Array(items) = v else { return Vec::new() };
     let mut out = Vec::new();
     for item in items.iter() {
-        let item = if let Value::Value(inner) = item { &**inner } else { item };
+        let item = if let Value::Variant(inner) = item {
+            &**inner
+        } else {
+            item
+        };
         let Value::Structure(s) = item else { continue };
         let (Some(Value::U32(node)), Some(Value::Dict(props))) = (s.fields().first(), s.fields().get(1)) else {
             continue;
@@ -208,7 +215,7 @@ fn parse_streams(v: &Value) -> Vec<Stream> {
             ..Default::default()
         };
         for (k, val) in props.iter() {
-            let val = if let Value::Value(inner) = val { &**inner } else { val };
+            let val = if let Value::Variant(inner) = val { &**inner } else { val };
             let pair = |v: &Value| match v {
                 Value::Structure(p) => match p.fields() {
                     [Value::I32(a), Value::I32(b)] => Some([*a, *b]),
@@ -232,18 +239,22 @@ fn parse_streams(v: &Value) -> Vec<Stream> {
 /// BindShortcuts results: `shortcuts` is `a(sa{sv})`; each id with its
 /// `trigger_description` (empty when the compositor gives none).
 fn parse_shortcuts(v: &Value) -> Vec<(String, String)> {
-    let v = if let Value::Value(inner) = v { &**inner } else { v };
+    let v = if let Value::Variant(inner) = v { &**inner } else { v };
     let Value::Array(items) = v else { return Vec::new() };
     let mut out = Vec::new();
     for item in items.iter() {
-        let item = if let Value::Value(inner) = item { &**inner } else { item };
+        let item = if let Value::Variant(inner) = item {
+            &**inner
+        } else {
+            item
+        };
         let Value::Structure(s) = item else { continue };
         let (Some(Value::Str(id)), Some(Value::Dict(props))) = (s.fields().first(), s.fields().get(1)) else {
             continue;
         };
         let mut trigger = String::new();
         for (k, val) in props.iter() {
-            let val = if let Value::Value(inner) = val { &**inner } else { val };
+            let val = if let Value::Variant(inner) = val { &**inner } else { val };
             if let (Value::Str(k), Value::Str(t)) = (k, val)
                 && k.as_str() == "trigger_description"
             {
@@ -267,30 +278,29 @@ pub struct PortalSession {
 impl PortalSession {
     fn notify<B>(&self, method: &str, body: &B) -> Result<(), String>
     where
-        B: serde::Serialize + zbus::zvariant::DynamicType,
+        B: serde::Serialize + DynamicType,
     {
-        self.conn
-            .call_method(
-                Some(DESTINATION),
-                OBJECT,
-                Some("org.freedesktop.portal.RemoteDesktop"),
-                method,
-                body,
-            )
-            .map(|_| ())
-            .map_err(e)
+        block_on(self.conn.call_method(
+            Some(DESTINATION),
+            OBJECT,
+            Some("org.freedesktop.portal.RemoteDesktop"),
+            method,
+            body,
+        ))
+        .map(|_| ())
+        .map_err(e)
     }
 }
 
 impl Drop for PortalSession {
     fn drop(&mut self) {
-        let _ = self.conn.call_method(
+        let _ = block_on(self.conn.call_method(
             Some(DESTINATION),
             &self.handle,
             Some("org.freedesktop.portal.Session"),
             "Close",
             &(),
-        );
+        ));
     }
 }
 
@@ -480,17 +490,15 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
     // #906). Registering must be the connection's first portal call, and it
     // is best-effort: older portals have no Registry (monitor::bind_error).
     let app_id = monitor::app_id(std::env::var("FREEFALL_APP_ID").ok());
-    let registered = p
-        .conn
-        .call_method(
-            Some(DESTINATION),
-            OBJECT,
-            Some("org.freedesktop.host.portal.Registry"),
-            "Register",
-            &(app_id.as_str(), Options::new()),
-        )
-        .map(|_| ())
-        .map_err(e);
+    let registered = block_on(p.conn.call_method(
+        Some(DESTINATION),
+        OBJECT,
+        Some("org.freedesktop.host.portal.Registry"),
+        "Register",
+        &(app_id.as_str(), Options::new()),
+    ))
+    .map(|_| ())
+    .map_err(e);
     let session = p.create_session(GS)?;
     let token = p.token();
     let mut o = Options::new();
@@ -510,22 +518,21 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
     // Only a shortcut the compositor bound to real keys can stop the agent.
     let bound = results.get("shortcuts").map(|v| parse_shortcuts(v)).unwrap_or_default();
     monitor::bound_trigger(&bound).map_err(|err| monitor::bind_error(err, &app_id, &registered))?;
-    let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&p.conn)
-        .destination(DESTINATION)
-        .map_err(e)?
-        .path(OBJECT)
-        .map_err(e)?
-        .interface(GS)
-        .map_err(e)?
-        .cache_properties(CacheProperties::No)
-        .build()
-        .map_err(e)?;
-    let activated = proxy.receive_signal("Activated").map_err(e)?;
+    let proxy = block_on(
+        zbus::proxy::Builder::<Proxy>::new(&p.conn)
+            .destination(DESTINATION)
+            .path(OBJECT)
+            .interface(GS)
+            .cache_properties(CacheProperties::No)
+            .build(),
+    )
+    .map_err(e)?;
+    let mut activated = block_on(proxy.receive_signal("Activated")).map_err(e)?;
     std::thread::Builder::new()
         .name("freefall-stop-shortcut".into())
         .spawn(move || {
             let _keep = (p, session.clone());
-            for msg in activated {
+            while let Some(msg) = block_on(activated.next()) {
                 let Ok((handle, id, _ts, _o)) = msg
                     .body()
                     .deserialize::<(OwnedObjectPath, String, u64, HashMap<String, OwnedValue>)>()
@@ -551,7 +558,7 @@ mod tests {
     use super::*;
 
     fn streams(props: HashMap<&'static str, Value<'static>>) -> Vec<Stream> {
-        parse_streams(&Value::Value(Box::new(Value::from(vec![(99u32, props)]))))
+        parse_streams(&Value::Variant(Box::new(Value::from(vec![(99u32, props)]))))
     }
 
     #[test]

@@ -68,10 +68,10 @@ def validate_listen_host(host: str) -> str:
         return "127.0.0.1"
     try:
         address = ipaddress.ip_address(host)
-        if address.is_loopback:
-            return str(address)
     except ValueError:
-        pass
+        address = None
+    if address is not None and address.is_loopback:
+        return str(address)
     raise ServerConfigurationError("the brain must listen on a loopback address; use an SSH tunnel for remote access")
 
 

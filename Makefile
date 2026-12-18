@@ -72,7 +72,7 @@ dmg-check:
 test: test-python test-swift
 
 test-python: $(PY)
-	$(PY) -m pip install --quiet --disable-pip-version-check -e '.[dev]' 2>/dev/null || uv pip install --quiet --python $(PY) -e '.[dev]'
+	$(PY) scripts/ci/source_deps.py install --dev
 	$(PY) -m pytest -p no:cacheprovider
 
 test-swift:
@@ -102,7 +102,7 @@ LINUX_TARGET := x86_64-unknown-linux-gnu
 
 venv:
 	@if [ ! -x $(PY) ]; then if command -v uv >/dev/null 2>&1; then uv venv --quiet --python ">=3.11" .venv; else python3 -m venv .venv; fi; fi
-	@if command -v uv >/dev/null 2>&1; then uv pip install --quiet --python $(PY) -e '.[dev]'; else $(PY) -m pip install --quiet --disable-pip-version-check -e '.[dev]'; fi
+	$(PY) scripts/ci/source_deps.py install --dev
 
 test-all: test-brain test-macos test-clients
 
@@ -272,13 +272,17 @@ ci-secrets: tools-gitleaks
 # and extras), both installers' hashed brain locks, the CI tools' lock; then RustSec
 # advisories, licenses and sources (crates.io only) with cargo-deny.
 ci-deps: tools-python tools-cargo-deny
+	$(TPY)/python scripts/ci/source_deps.py check
 	$(TPY)/python scripts/ci/gate.py pins --out .scratch/ci/pins.txt
 	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip -r .scratch/ci/pins.txt
 	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/brain-lock.txt
 	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/brain-lock-windows.txt
 	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/ci/requirements-tools.txt
+	@for lock in scripts/ci/requirements-source.txt scripts/ci/requirements-dev.txt scripts/ci/requirements-local-stt.txt scripts/ci/requirements-voice.txt; do \
+		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r "$$lock" || exit $$?; \
+	done
 	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip --vulnerability-service osv -r .scratch/ci/pins.txt
-	@for lock in scripts/brain-lock.txt scripts/brain-lock-windows.txt scripts/ci/requirements-tools.txt; do \
+	@for lock in scripts/brain-lock.txt scripts/brain-lock-windows.txt scripts/ci/requirements-tools.txt scripts/ci/requirements-source.txt scripts/ci/requirements-dev.txt scripts/ci/requirements-local-stt.txt scripts/ci/requirements-voice.txt; do \
 		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip --vulnerability-service osv -r "$$lock" || exit $$?; \
 	done
 	PATH="$(TOOLCHAIN_BIN):$$PATH" $(TOOLS_BIN)/cargo-deny --manifest-path $(CLIENTS) --locked check

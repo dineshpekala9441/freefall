@@ -353,7 +353,7 @@ mod linux {
 
     #[cfg(feature = "pipewire")]
     fn frame_source(
-        fd: zbus::zvariant::OwnedFd,
+        fd: zbus::OwnedFd,
         stream: &crate::portal::Stream,
     ) -> Result<Box<dyn portal_dbus::FrameSource>, String> {
         Ok(Box::new(pw::PipeWireFrames::start(fd, stream)?))
@@ -361,7 +361,7 @@ mod linux {
 
     #[cfg(not(feature = "pipewire"))]
     fn frame_source(
-        _fd: zbus::zvariant::OwnedFd,
+        _fd: zbus::OwnedFd,
         _stream: &crate::portal::Stream,
     ) -> Result<Box<dyn portal_dbus::FrameSource>, String> {
         Err("this build has no PipeWire support (Wayland capture); rebuild with --features pipewire".into())

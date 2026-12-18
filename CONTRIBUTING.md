@@ -6,7 +6,7 @@ Thanks for helping. A few rules keep this project safe to run on people's machin
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e ".[dev]"
+.venv/bin/python scripts/ci/source_deps.py install --dev
 .venv/bin/python -m pytest
 ```
 
@@ -16,7 +16,7 @@ From the checkout in PowerShell:
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe scripts/ci/source_deps.py install --dev
 .\.venv\Scripts\python.exe -m pytest
 ```
 
@@ -54,6 +54,10 @@ offline, use `sh scripts/ci/test_tools.sh`.
 and general argument-list subprocess warnings are handled in code review and
 CodeQL. Any additional suppression must explain the safe input or context at
 the specific location.
+
+Source builds and tests verify PyPI artifact hashes before installing dependencies.
+After changing the pins in `pyproject.toml`, regenerate the cross-platform source
+locks with `python3 scripts/ci/source_deps.py lock` (requires uv).
 
 Workflow policy (checked by `make ci-workflows`): no `pull_request_target`,
 every action pinned by full commit SHA, a read-only token by default, a
