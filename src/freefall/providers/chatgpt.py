@@ -91,6 +91,8 @@ DISABLE_FEATURES = (
     "unified_exec",
     "apps",
     "plugins",
+    "remote_plugin",
+    "network_proxy",
     "browser_use",
     "browser_use_external",
     "computer_use",
@@ -277,16 +279,6 @@ _ENV_KEEP = {
     "LANG",
     "TERM",
     "CODEX_HOME",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "HTTPS_PROXY",
-    "HTTP_PROXY",
-    "NO_PROXY",
-    "ALL_PROXY",
-    "https_proxy",
-    "http_proxy",
-    "no_proxy",
-    "all_proxy",
     "__CF_USER_TEXT_ENCODING",
 }
 
@@ -353,6 +345,25 @@ def available_features(codex: str, run: Callable[..., Any] = _run) -> set[str]:
 
 MCP_LIST_FAILED = "could not list Codex MCP servers, so Freefall cannot turn them off"
 
+# The ChatGPT plan must remain on OpenAI's own endpoints, even when the user's
+# general Codex configuration points at a compatible proxy or another provider.
+# Disable optional data exporters and external notifications for this process.
+CHATGPT_CONFIG = (
+    'model_provider="openai"',
+    'openai_base_url="https://chatgpt.com/backend-api/codex"',
+    'chatgpt_base_url="https://chatgpt.com/backend-api/"',
+    'forced_login_method="chatgpt"',
+    'web_search="disabled"',
+    "analytics.enabled=false",
+    'otel.exporter="none"',
+    'otel.trace_exporter="none"',
+    'otel.metrics_exporter="none"',
+    "otel.log_user_prompt=false",
+    "notify=[]",
+    'history.persistence="none"',
+    "feedback.enabled=false",
+)
+
 
 def mcp_server_names(codex: str, run: Callable[..., Any] = _run, flags: Sequence[str] = ()) -> list[str] | None:
     """Names of every MCP server in the user's Codex config (only the names are
@@ -387,10 +398,11 @@ def launch_argv(codex: str, run: Callable[..., Any] = _run) -> list[str]:
             "Update Codex (`codex --version`) and try again."
         )
     flags = [x for f in DISABLE_FEATURES if f in features for x in ("--disable", f)]
+    flags += [x for setting in CHATGPT_CONFIG for x in ("-c", setting)]
     names = mcp_server_names(codex, run, flags)
     if names is None:
         raise ProviderError(MCP_LIST_FAILED)
-    argv = [codex, "app-server", *flags, "-c", 'web_search="disabled"']
+    argv = [codex, "app-server", *flags]
     for name in names:  # every server, also those already off: the override is what we can prove
         if not _BARE_KEY.match(name):
             raise ProviderError(
@@ -686,6 +698,15 @@ async def shared_client(
         client = CodexClient(transport)
         try:
             await client.start()
+            if isinstance(client.account, dict) and client.account.get("type") == "chatgpt":
+                result = await client.request("config/read", {"includeLayers": False})
+                config = result.get("config", {}) if isinstance(result, dict) else {}
+                if (
+                    config.get("model_provider") != "openai"
+                    or config.get("forced_login_method") != "chatgpt"
+                    or (config.get("analytics") or {}).get("enabled") is not False
+                ):
+                    raise ProviderError("Codex did not confirm the restricted ChatGPT configuration")
             await verify_no_mcp(client, disabled_mcp_servers(argv))
         except BaseException:
             await client.close()
@@ -696,6 +717,9 @@ async def shared_client(
             # one to see it (public #1533).
             await client.close()
             raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
+        if not isinstance(client.account, dict) or client.account.get("type") != "chatgpt":
+            await client.close()
+            raise ProviderError(f"Freefall requires a ChatGPT account for this connection. {SIGN_IN_HINT}")
         _CLIENTS[key] = client
         return client
 
@@ -798,6 +822,7 @@ class ChatGPTProvider:
             "sandbox": "read-only",
             "approvalPolicy": "never",
             "ephemeral": True,
+            "modelProvider": "openai",
             "dynamicTools": [TOOL_SPEC],
             "config": {"web_search": "disabled"},
             "serviceName": "freefall",
@@ -823,6 +848,8 @@ class ChatGPTProvider:
         thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
         if not thread_id:
             raise ProviderError("Codex thread/start returned no thread id")
+        if (started or {}).get("modelProvider") != "openai":
+            raise ProviderError("Codex did not confirm the OpenAI model provider; screen data was withheld")
         queue = client.subscribe(thread_id)
         turn_id = ""
         finished = False

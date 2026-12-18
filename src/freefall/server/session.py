@@ -481,7 +481,7 @@ class Session:
         asked = data.get("confirmations")
         if asked is True:
             self.confirmations = True  # anyone may ask for confirmations
-        elif asked is False and self.owner:
+        elif asked is False and self.owner and not self.cfg.chatgpt_only:
             self.confirmations = False  # only the app that started the brain turns them off
         platform = data.get("platform")
         if platform is not None and platform not in PLATFORMS:
@@ -854,7 +854,7 @@ class Session:
                 text = d.get("text")
                 if not isinstance(text, str) or len(text) > MAX_MEMORY_CHARS:
                     raise ValueError("invalid memory")
-                self.memory = text.strip()
+                self.memory = "" if self.cfg.chatgpt_only else text.strip()
                 if not self.memory:  # Memory turned off or cleared: forget the earlier tasks too
                     self._history.clear()
             case "answer.insert":
@@ -1450,6 +1450,10 @@ class Session:
             return
         self.live_starts += 1  # before any await or refusal: this attempt reports for itself
         cfg = self.cfg
+        if cfg.chatgpt_only:
+            why = "Live mode is disabled in ChatGPT-only mode; use push-to-talk or text"
+            await self.emit("live.state", on=False, error=why)
+            raise LiveStartError(why)
         if provider is not None and not isinstance(provider, str):
             raise ValueError("invalid live provider")
         spec = provider or cfg.live_provider

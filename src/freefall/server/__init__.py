@@ -310,8 +310,15 @@ def ws_logger() -> logging.Logger:
 async def serve(host, port, cfg):
     host = validate_listen_host(host)
     hub = Hub(cfg, owner_token=take_owner_token())
-    path = socket_path(port)
+    if cfg.chatgpt_only and not hub.owner_only:
+        raise ServerConfigurationError("ChatGPT-only mode requires the app's authenticated brain")
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+        if cfg.chatgpt_only:
+            # A same-user MCP client must not be able to observe this session's
+            # screen or issue actions with the app's macOS permissions.
+            await asyncio.Future()
+            return
+        path = socket_path(port)
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:

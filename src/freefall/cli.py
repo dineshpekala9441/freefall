@@ -1815,7 +1815,7 @@ def cmd_serve(args):
         return 2
 
     cfg = _config_from_args(args)
-    if getattr(args, "runs_dir", None):
+    if getattr(args, "runs_dir", None) and not cfg.chatgpt_only:
         cfg.log_sessions = True
     if getattr(args, "only_named_hosted", False):
         from .safety.egress import keep_unnamed_local

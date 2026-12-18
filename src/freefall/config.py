@@ -306,6 +306,8 @@ class Config:
     kept_local: list[str] = field(default_factory=list, repr=False, compare=False)
     # How the app's planner choice and the user's config met (`_app_provider`).
     provider_note: str = field(default="", repr=False, compare=False)
+    # ChatGPT sessions keep auxiliary jobs local and only use the app-owned brain.
+    chatgpt_only: bool = field(default=False, repr=False, compare=False)
 
     # ---- secrets (never stored, read from env at call time) ----
     def api_key(self, vendor: str) -> str | None:
@@ -412,7 +414,7 @@ def _checked_ollama(value: Any) -> dict[str, Any]:
     return dict(value)
 
 
-INTERNAL_FIELDS = frozenset({"named", "kept_local", "provider_note"})
+INTERNAL_FIELDS = frozenset({"named", "kept_local", "provider_note", "chatgpt_only"})
 
 
 def _apply(cfg: Config, data: dict[str, Any]) -> set[str]:
@@ -614,9 +616,11 @@ def load_config(
     cfg.stt_early = early
     # public #1220: a planner on this computer keeps the safety check and
     # speech-to-text on it too, unless the user named a hosted one.
-    from .safety.egress import keep_local
+    from .safety.egress import keep_local, restrict_chatgpt
 
     cfg.kept_local = keep_local(cfg)
+    if split_spec(cfg.provider)[0] in ("chatgpt", "codex"):
+        restrict_chatgpt(cfg)
     return cfg
 
 

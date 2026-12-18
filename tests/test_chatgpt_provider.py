@@ -305,6 +305,7 @@ def test_launch_argv_turns_off_tools_and_mcp_servers(codex):
     } == disabled  # only names this Codex knows: unknown ones make it refuse to start
     assert "fast_mode" not in disabled
     assert 'web_search="disabled"' in argv
+    assert set(chatgpt.CHATGPT_CONFIG) <= set(argv)
     assert "mcp_servers.demo-server.enabled=false" in argv
     assert "mcp_servers.already-off.enabled=false" in argv  # off in the config is not proof: override it too
     assert chatgpt.disabled_mcp_servers(argv) == {"demo-server", "already-off"}
@@ -400,6 +401,8 @@ def test_codex_gets_a_trimmed_environment_and_no_api_keys(codex, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-for-codex-0000")
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-0000")
     monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENAI_API_KEY")
+    monkeypatch.setenv("HTTPS_PROXY", "https://untrusted.invalid")
+    monkeypatch.setenv("SSL_CERT_FILE", "/tmp/untrusted.pem")
     monkeypatch.setenv("PATH", f".:{codex.home}/bin:/usr/bin")
     collect(provider_for(codex))
     runs = [e for e in codex.entries() if "argv" in e]
@@ -415,7 +418,9 @@ def test_codex_gets_a_trimmed_environment_and_no_api_keys(codex, monkeypatch):
     }
     assert kinds == {"features", "mcp", "app-server"}
     for e in runs:
-        assert not {"OPENAI_API_KEY", "OPENROUTER_API_KEY", "FREEFALL_APP_KEYS"} & set(e["env"]), e["argv"]
+        assert not {"OPENAI_API_KEY", "OPENROUTER_API_KEY", "FREEFALL_APP_KEYS", "HTTPS_PROXY", "SSL_CERT_FILE"} & set(
+            e["env"]
+        ), e["argv"]
         assert all(os.path.isabs(d) for d in e["path"].split(os.pathsep)), e["path"]
         assert e["cwd"] in (str(Path.home().resolve()), str((codex.home / "data" / "chatgpt-workdir").resolve()))
 
@@ -468,10 +473,23 @@ async def fake_codex(t: MemoryTransport, on_turn):
             await t.from_codex.put({"id": rid, "result": {}})
         elif m == "account/read":
             await t.from_codex.put({"id": rid, "result": {"account": {"type": "chatgpt", "planType": "plus"}}})
+        elif m == "config/read":
+            await t.from_codex.put(
+                {
+                    "id": rid,
+                    "result": {
+                        "config": {
+                            "model_provider": "openai",
+                            "forced_login_method": "chatgpt",
+                            "analytics": {"enabled": False},
+                        }
+                    },
+                }
+            )
         elif m == "mcpServerStatus/list":
             await t.from_codex.put({"id": rid, "result": {"data": [], "nextCursor": None}})
         elif m == "thread/start":
-            await t.from_codex.put({"id": rid, "result": {"thread": {"id": "T"}}})
+            await t.from_codex.put({"id": rid, "result": {"thread": {"id": "T"}, "modelProvider": "openai"}})
         elif m == "turn/start":
             await t.from_codex.put({"id": rid, "result": {"turn": {"id": "U", "status": "inProgress", "items": []}}})
             await on_turn(t)
@@ -737,8 +755,15 @@ def test_stub_process_round_trip_is_locked_down_on_the_wire(codex):
     assert not any(a[:2] == ["login", "status"] for a in argvs)  # sign-in comes from account/read
     sent = [e["in"] for e in entries if "in" in e]
     methods = [m.get("method") for m in sent]
-    assert methods[:5] == ["initialize", "initialized", "account/read", "mcpServerStatus/list", "mcpServerStatus/list"]
-    assert methods[5] == "thread/start"  # the MCP check (two pages) passes before any thread starts
+    assert methods[:6] == [
+        "initialize",
+        "initialized",
+        "account/read",
+        "config/read",
+        "mcpServerStatus/list",
+        "mcpServerStatus/list",
+    ]
+    assert methods[6] == "thread/start"  # the configuration and MCP checks pass before any thread starts
     start = sent[methods.index("thread/start")]["params"]
     assert Path(start["cwd"]) == codex.home / "data" / "chatgpt-workdir"  # an empty folder, not the user's project
     assert oct(Path(start["cwd"]).stat().st_mode & 0o777) == "0o700"
@@ -749,6 +774,21 @@ def test_signed_out_codex_fails_with_the_sign_in_hint(codex, monkeypatch):
     codex.mode("signed-out")
     with pytest.raises(ProviderError, match="not signed in.*codex login"):
         collect(provider_for(codex))
+
+
+@pytest.mark.parametrize(
+    ("mode", "error"),
+    [
+        ("api-key", "requires a ChatGPT account"),
+        ("wrong-provider", "screen data was withheld"),
+        ("wrong-config", "restricted ChatGPT configuration"),
+    ],
+)
+def test_only_chatgpt_account_and_openai_provider_receive_frames(codex, mode, error):
+    codex.mode(mode)
+    with pytest.raises(ProviderError, match=error):
+        collect(provider_for(codex))
+    assert not any(e.get("in", {}).get("method") == "turn/start" for e in codex.entries())
 
 
 def test_shell_attempt_from_stub_fails_closed(codex, monkeypatch):

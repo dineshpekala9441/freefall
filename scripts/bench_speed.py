@@ -629,6 +629,10 @@ async def _run_all(args) -> dict:
         exe, codex_settings = make_codex_stub(scratch / "codex-stub")
         overrides.update(provider="chatgpt:", codex_bin=str(exe), data_dir=str(scratch / "codex-stub" / "data"))
     cfg = load_config(None, overrides)
+    # This benchmark uses a stub Codex and mocked safety and speech services.
+    # Restore the fake checker after chatgpt mode applies its real-runtime policy.
+    if codex_settings is not None:
+        cfg.decider = "fake"
     cfg.log_sessions = True
     hub = Hub(cfg)
     names = [args.scenario] if args.scenario != "all" else list(SCENARIOS)

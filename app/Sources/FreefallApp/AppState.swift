@@ -267,7 +267,8 @@ final class AppState: ObservableObject {
     var liveVoice: Bool { voiceOn && !quietSessions }
 
     var speechSettings: SpeechSettings {
-        SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
+        SpeechSettings(enabled: voiceOn, engine: chatGPTOnly ? .system : voiceEngine,
+                       voice: chatGPTOnly || voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
     }
 
     /// The running session keeps its engine; swap it for the new settings.
@@ -545,11 +546,12 @@ final class AppState: ObservableObject {
     }
 
     var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
+    var chatGPTOnly: Bool { provider == ChatGPTPlan.providerName }
 
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
-    var voiceKeptLocal: Bool { voiceLocal || !speechModel.isEmpty }
+    var voiceKeptLocal: Bool { chatGPTOnly || voiceLocal || !speechModel.isEmpty }
     var brainArguments: [String] { BrainLaunch.Voice(local: voiceLocal, language: voiceLanguage, model: speechModel).serveArguments }
 
     /// What the connected brain says about its speech-to-text
@@ -580,9 +582,9 @@ final class AppState: ObservableObject {
     /// Live is on), OpenAI when its key is saved (speech-to-text and the
     /// safety check), and whoever the connected brain reported it uses.
     func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal, decider: deciderSpec,
+        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive && !chatGPTOnly ? LiveProviders.forApp(liveProvider) : nil,
+                              openAIKey: !chatGPTOnly && KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
+                              voiceLocal: chatGPTOnly || voiceStaysLocal, decider: deciderSpec,
                               brainSpecs: brainReportsSpecs,
                               baseURL: { self.brainBaseURL(vendor: $0) })
     }
@@ -597,6 +599,7 @@ final class AppState: ObservableObject {
     /// The safety checker: what the connected brain reported, else what the
     /// brain the app starts will read (environment, then its config file).
     var deciderSpec: String? {
+        if chatGPTOnly { return "local" }
         if let reported = brainReportsDecider { return reported }
         return Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText)
     }
@@ -619,7 +622,8 @@ final class AppState: ObservableObject {
     }
 
     var disclosureText: String {
-        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: chatGPTOnly || voiceStaysLocal,
+                            memoryOn: !chatGPTOnly && companion.memoryEnabled)
     }
 
     /// The app Private mode shares, nil when none is picked.
@@ -757,6 +761,14 @@ final class AppState: ObservableObject {
         }
         guard let url = BrainLaunch.sessionURL(brainURL) else {
             let why = "Enter a local ws:// or secure wss:// address in Settings > Brain."
+            status = .unreachable(why)
+            brainNote = why
+            failPending(why)
+            endLiveWithoutSession()
+            return
+        }
+        if chatGPTOnly && !firstLook && (!autoStartBrain || BrainLaunch.localEndpoint(url.absoluteString) == nil) {
+            let why = "ChatGPT-only mode requires Freefall to start its own local authenticated brain."
             status = .unreachable(why)
             brainNote = why
             failPending(why)
@@ -915,7 +927,7 @@ final class AppState: ObservableObject {
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
-        cfg.confirmations = confirmRisky
+        cfg.confirmations = chatGPTOnly || confirmRisky
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
@@ -1301,6 +1313,11 @@ final class AppState: ObservableObject {
     func setLive(_ on: Bool) {
         if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
+        if chatGPTOnly {
+            wantsLive = false
+            overlay.model.showError("ChatGPT-only mode uses push-to-talk or text; Live is disabled.")
+            return
+        }
         // Live streams the mic to its model: refused while the voice stays on
         // this Mac (the brain refuses it too), before asking for any consent.
         if voiceKeptLocal || voiceStaysLocal {
@@ -1477,7 +1494,7 @@ final class AppState: ObservableObject {
     }
 
     /// The planner context for the brain: the memory when on, else "".
-    var memoryContext: String { companion.memoryEnabled ? memory.context() : "" }
+    var memoryContext: String { !chatGPTOnly && companion.memoryEnabled ? memory.context() : "" }
 
     func sendMemory() {
         guard status == .connected else { return }
@@ -1495,7 +1512,7 @@ final class AppState: ObservableObject {
     func taskUpdated(_ t: TaskUpdated) {
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
         // Task ids restart with each brain session; this set is cleared on connect.
-        if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),
+        if MemoryPolicy.remembers(t, memoryOn: !chatGPTOnly && companion.memoryEnabled, firstRun: forcedMode != nil),
            rememberedTaskIDs.insert(t.task_id).inserted {
             remember(task: t.title)
         }
