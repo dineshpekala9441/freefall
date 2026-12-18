@@ -24,9 +24,9 @@ Keep Win32 calls behind platform checks. Test event encoding with a fake dispatc
 
 ## The merge gate: `make ci`
 
-Nothing merges unless `make ci` passes. CI runs the same targets, one job per
-part, on every pull request (macOS and Linux; Windows runs the same pytest and
-cargo commands). It stops at the first problem:
+The fork requires macOS tests and repository-wide security checks on every
+pull request. The complete local `make ci` target also runs the other clients
+and checks below:
 
 | Part | Target | What it checks |
 | --- | --- | --- |
