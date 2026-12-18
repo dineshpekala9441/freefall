@@ -70,6 +70,16 @@ public final class SecureFieldMask: @unchecked Sendable {
     }
 
     var trusted: () -> Bool = { AXIsProcessTrusted() }
+    var appTrusted: (pid_t) -> Bool = { pid in
+        // macOS permits per-app control without granting global Accessibility.
+        // Require a successful AX read from the selected process itself.
+        guard ControlPermission.name() == ControlPermission.overrideName else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, SecureFieldMask.messagingTimeout)
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &value) == .success
+            && (value as? String) == (kAXApplicationRole as String)
+    }
     var focused: (Scope) -> FocusedField = { SecureFieldMask.probeFocused($0) }
     var scan: (pid_t) -> Scan = { SecureFieldMask.scanSecure(pid: $0) }
     /// A check of one web page (by `identity`) for password fields.
@@ -94,7 +104,9 @@ public final class SecureFieldMask: @unchecked Sendable {
     private var trust: (at: Double, ok: Bool)?
 
     public func verdict(_ scope: Scope) -> Verdict {
-        guard isTrusted() else { return .hold(.noAccess) }
+        if !isTrusted() {
+            guard case .app(let pid) = scope, appTrusted(pid) else { return .hold(.noAccess) }
+        }
         var out: [CGRect]
         var webPage: Int?
         switch focused(scope) {

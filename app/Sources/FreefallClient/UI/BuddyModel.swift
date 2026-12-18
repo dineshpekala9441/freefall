@@ -30,21 +30,23 @@ public final class BuddyModel: ObservableObject {
         public var text: String
         public var style: Style
         public var start: Double
-        /// Characters visible at `time` (type-on 22 ms per char, capped 0.9 s).
+        private var typingTime: Double { min(0.42, 0.012 * Double(max(1, text.count))) }
+
+        /// Keep live captions immediate and finish animating replies in under half a second.
         public func visible(at time: Double) -> Int {
             guard style == .say else { return text.count }
-            let per = min(0.022, 0.9 / Double(max(1, text.count)))
+            let per = typingTime / Double(max(1, text.count))
             return min(text.count, max(0, Int((time - start) / per)))
         }
         public func expired(at time: Double) -> Bool {
-            guard style == .say else { return false }
-            let typed = min(0.9, 0.022 * Double(text.count))
+            guard style == .say else { return time > start + 3 }
+            let typed = typingTime
             let words = Double(text.split(separator: " ").count)
             return time > start + typed + 3 + 0.04 * words + Theme.Duration.slow
         }
         public func opacity(at time: Double) -> Double {
             guard style == .say else { return 1 }
-            let typed = min(0.9, 0.022 * Double(text.count))
+            let typed = typingTime
             let words = Double(text.split(separator: " ").count)
             let fadeStart = start + typed + 3 + 0.04 * words
             return time < fadeStart ? 1 : max(0, 1 - (time - fadeStart) / Theme.Duration.slow)

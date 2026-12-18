@@ -107,6 +107,7 @@ public struct SessionEvents {
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
+    public var stoppedByUser: () -> Void = {}
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
     /// A point or ink line was shown on the overlay.
     public var guide: (GuideMark) -> Void = { _ in }
@@ -250,6 +251,7 @@ public final class ClientSession {
 
     /// Silence now (talk shortcut, Esc). Queued lines are dropped too.
     public func stopSpeaking() { speaker?.stop() }
+    public var isSpeakingOnDevice: Bool { (speaker as? SystemSpeech)?.isSpeaking == true }
 
     /// One Esc: stop talking and wipe the drawings (the brain hears it).
     /// Esc twice still stops everything.
@@ -513,6 +515,12 @@ public final class ClientSession {
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
+    /// A locally recognized hands-free utterance uses the normal spoken-task path.
+    public func sendSpokenText(_ text: String) {
+        resumeInput()
+        send(EventType.inputTextAppend, InputTextAppend(text: text, spoken: true))
+    }
+
     public func sendAudio(_ chunk: Data, seq: UInt32) {
         guard mayTalk else { return }
         talk.keep(chunk)
@@ -540,6 +548,7 @@ public final class ClientSession {
     }
 
     let talk = TalkAudio()
+    private var suppressPlaybackCaptions = false
     /// The kept recording (tests).
     var talkPCM: Data { talk.copy }
     var saidOnDeviceNotice = false
@@ -579,17 +588,33 @@ public final class ClientSession {
     }
 
     /// Push to talk pressed (not Live, which streams continuously).
-    public func beginTalk() {
-        talk.begin(keeping: config.onDeviceSpeech != nil)
+    public func beginTalk(stopOnly: Bool = false) {
+        suppressPlaybackCaptions = stopOnly
+        if !stopOnly { capturer?.requestRefresh() }
+        talk.begin(keeping: !stopOnly && config.onDeviceSpeech != nil)
     }
 
     /// Push to talk released. Carries the pointer at that moment, so a spoken
     /// "click" (an instant command) lands where the user points. Typed text
     /// carries none: the pointer is then on the popover, not on the app.
-    public func endAudio() {
+    public func endAudio(localLive: Bool = false, stopOnly: Bool = false) {
+        struct End: Encodable {
+            let pointer: ClientState.Point
+            let local_live: Bool?
+            let stop_only: Bool?
+        }
         talk.end()
         let p = Displays.pointer
-        send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
+        let pointer = ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())
+        if stopOnly { _ = talk.take() }
+        send(EventType.inputAudioEnd, End(pointer: pointer, local_live: localLive ? true : nil, stop_only: stopOnly ? true : nil))
+    }
+
+    /// Discard a partial local utterance without submitting it as a task.
+    public func cancelAudio() {
+        talk.end()
+        _ = talk.take()
+        send(EventType.inputAudioCancel, [String: String]())
     }
 
     public func taskAction(_ type: String, id: String) { send(type, ["task_id": id]) }
@@ -959,12 +984,16 @@ public final class ClientSession {
             }
         case EventType.liveTranscript:
             if let t = try? env.payload(LiveTranscript.self) {
-                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+                if t.role == "user" {
+                    if t.final != false || (!suppressPlaybackCaptions && !isSpeakingOnDevice) {
+                        overlay?.model.transcript(t.text)
+                    }
+                } else { overlay?.model.say(t.text) }
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
             if let a = try? env.payload(LiveActivity.self) {
-                if a.interrupted == true { voice.flush() }
+                if a.interrupted == true { voice.flush(); stopSpeaking() }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
@@ -1329,6 +1358,7 @@ public final class ClientSession {
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
+        if out.ok, queue.isEmpty { capturer?.requestRefresh() }
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
         // The local note may name another app: log and show it, never send it.
         // While the model may see Freefall the pill can land in a frame, so
@@ -1353,12 +1383,14 @@ public final class ClientSession {
             halt(nack: .escape)
             stopped = true
             overlay?.model.set(state: .paused, text: "Stopped")
+            events.stoppedByUser()
         }
     }
 
     public func userStop() {
         stopped = true
         halt(nack: .escape)
+        events.stoppedByUser()
     }
 
     /// Cancel pending work, release held input, tell the brain.

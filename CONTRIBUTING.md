@@ -6,7 +6,7 @@ Thanks for helping. A few rules keep this project safe to run on people's machin
 
 ```bash
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e ".[dev]"
+.venv/bin/python scripts/ci/source_deps.py install --dev
 .venv/bin/python -m pytest
 ```
 
@@ -16,7 +16,7 @@ From the checkout in PowerShell:
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe scripts/ci/source_deps.py install --dev
 .\.venv\Scripts\python.exe -m pytest
 ```
 
@@ -24,9 +24,9 @@ Keep Win32 calls behind platform checks. Test event encoding with a fake dispatc
 
 ## The merge gate: `make ci`
 
-Nothing merges unless `make ci` passes. CI runs the same targets, one job per
-part, on every pull request (macOS and Linux; Windows runs the same pytest and
-cargo commands). It stops at the first problem:
+The fork requires macOS tests and repository-wide security checks on every
+pull request. The complete local `make ci` target also runs the other clients
+and checks below:
 
 | Part | Target | What it checks |
 | --- | --- | --- |
@@ -35,7 +35,7 @@ cargo commands). It stops at the first problem:
 | Python | `make ci-python` | every test, with line coverage at or above the floor in the Makefile (macOS) |
 | Rust | `make ci-rust` | `cargo clippy -D warnings` (also for the Windows backends), every client test |
 | Swift | `make ci-swift` | `swift build` and `swift test` (macOS only) |
-| Security | `make ci-security` | gitleaks on the full history; pip-audit on every pin and lock; cargo-deny (advisories, licenses, crates.io only); actionlint, zizmor and the workflow policy; the leak scan |
+| Security | `make ci-security` | gitleaks on all available Git refs; pip-audit with PyPI and OSV on every pin and all locks; cargo-deny (all features, advisories, licenses, crates.io only); Ruff security rules on Python source and scripts; actionlint, zizmor and the workflow policy; the leak scan |
 
 `make fmt` formats Python and Rust and applies the safe lint fixes. The tools
 are pinned and checksum-verified into `.tools/` by `scripts/ci/tools.sh`
@@ -49,6 +49,15 @@ when needed. The standalone `make ci-leaks` and `make ci-conflicts` scans
 use an existing project interpreter or Python 3.11+ on the path.
 `make ci-workflows` checks the tool selection. To run just that check
 offline, use `sh scripts/ci/test_tools.sh`.
+
+`make ci-source-security` uses Ruff's flake8-bandit rules. Exception-handling
+and general argument-list subprocess warnings are handled in code review and
+CodeQL. Any additional suppression must explain the safe input or context at
+the specific location.
+
+Source builds and tests verify PyPI artifact hashes before installing dependencies.
+After changing the pins in `pyproject.toml`, regenerate the cross-platform source
+locks with `python3 scripts/ci/source_deps.py lock` (requires uv).
 
 Workflow policy (checked by `make ci-workflows`): no `pull_request_target`,
 every action pinned by full commit SHA, a read-only token by default, a

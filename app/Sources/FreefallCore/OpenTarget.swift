@@ -46,7 +46,7 @@ public enum OpenTarget: Equatable, Sendable {
     /// or an absolute path.
     public static let folders: [String: String] = [
         "home": "", "home folder": "", "desktop": "Desktop", "documents": "Documents", "downloads": "Downloads",
-        "pictures": "Pictures", "music": "Music", "movies": "Movies", "public": "Public",
+        "pictures": "Pictures", "music folder": "Music", "movies": "Movies", "public": "Public",
         "applications": "/Applications",
     ]
 

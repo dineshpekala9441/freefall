@@ -191,11 +191,12 @@ def test_the_extra_stays_out_of_the_default_install():
     assert not extra & {p.split("==")[0] for p in project["dependencies"]}
 
 
-def test_local_speech_needs_no_key():
+@pytest.mark.parametrize("spec", local_speech.MODELS)
+def test_local_speech_needs_no_key(spec):
     from freefall.cli import serve_notes
 
-    cfg = Config(provider="fake:demo", decider="local", stt="parakeet:v3")
-    assert serve_notes(cfg) == [] and cfg.stt == "parakeet:v3"
+    cfg = Config(provider="fake:demo", decider="local", stt=spec)
+    assert serve_notes(cfg) == [] and cfg.stt == spec
 
 
 def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():

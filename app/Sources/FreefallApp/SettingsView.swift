@@ -82,7 +82,7 @@ struct SettingsView: View {
                             .accessibilityLabel("Speed")
                         Text("Fast").font(T.caption).foregroundStyle(P.ink3)
                     }
-                    Text("Careful waits for the screen to settle after every step.").font(T.callout).foregroundStyle(P.ink2)
+                    Text("Fast recognizes shorter speaking pauses and updates screen frames more often.").font(T.callout).foregroundStyle(P.ink2)
                 }
                 Toggle("Show the buddy", isOn: $state.showBuddy)
                 Toggle("Follow my cursor when idle", isOn: $state.followCursor)
@@ -368,26 +368,23 @@ struct SettingsView: View {
                     .font(T.callout).foregroundStyle(P.ink2)
             }
             Section(header: FormHeader("Speech to text")) {
-                Toggle(isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Voice stays on this Mac")
-                        Text("Your speech is turned into text by a Whisper server on this Mac (\(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live mode stays off while this is on, because it streams your voice to its model. Set up the server once: the README section Voice that stays on your Mac.")
-                            .font(T.callout).foregroundStyle(P.ink2)
-                        if let m = LocalSpeechModel.named(state.speechModel) {
-                            // The model wins over this switch, so off here does not mean Live can start.
-                            Text("\(m.name) is picked below, in Speech recognition. Live mode stays off while it is, even with this switch off.")
+                if state.chatGPTOnly {
+                    Text("Live and push to talk use on-device speech recognition. ChatGPT receives your request as text and your shared screen.")
+                        .font(T.callout).foregroundStyle(P.ink2)
+                } else {
+                    Toggle(isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Voice stays on this Mac")
+                            Text("Your speech is turned into text by a Whisper server on this Mac (\(BrainLaunch.Voice.localURL)), never sent to a cloud service. The text of your request still goes to the model you picked. Live mode stays off while this is on, because it streams your voice to its model. Set up the server once: the README section Voice that stays on your Mac.")
                                 .font(T.callout).foregroundStyle(P.ink2)
+                            if let m = LocalSpeechModel.named(state.speechModel) {
+                                // The model wins over this switch, so off here does not mean Live can start.
+                                Text("\(m.name) is picked below, in Speech recognition. Live mode stays off while it is, even with this switch off.")
+                                    .font(T.callout).foregroundStyle(P.ink2)
+                            }
                         }
                     }
                 }
-                Picker("Language", selection: Binding(get: { state.voiceLanguage }, set: { code in
-                    state.voiceLanguage = code
-                    state.brainSettingsChanged()
-                })) {
-                    ForEach(BrainLaunch.Voice.languages, id: \.code) { Text($0.name).tag($0.code) }
-                }
-                Text("The language you speak. It goes to speech to text and tells the model how to read your request. Applies to the brain Freefall starts.")
-                    .font(T.callout).foregroundStyle(P.ink2)
             }
             SpeechRecognitionSection(state: state)
             Section(header: FormHeader("Spoken replies")) {
@@ -402,11 +399,11 @@ struct SettingsView: View {
                     Text("On this Mac").tag(SpeechSettings.Engine.system)
                     Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
                 }
-                .disabled(!state.voiceOn)
+                .disabled(!state.voiceOn || state.chatGPTOnly)
                 .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
                 Picker("Voice", selection: $state.voiceName) {
                     Text("Default").tag("")
-                    if state.voiceEngine == .system {
+                    if state.chatGPTOnly || state.voiceEngine == .system {
                         ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
                     } else {
                         ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
@@ -427,7 +424,7 @@ struct SettingsView: View {
                         .accessibilityHint("Speaks one sample line in the chosen voice. No microphone needed.")
                 }
                 .disabled(!state.voiceOn)
-                Text(state.voiceEngine == .system
+                Text(state.chatGPTOnly || state.voiceEngine == .system
                      ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
                      : (KeychainStore.has(account: "OPENAI_API_KEY")
                         ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."

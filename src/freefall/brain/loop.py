@@ -1301,7 +1301,8 @@ class Brain:
             self._log("refocus", line=cmd.verb, result=result)
 
     def _front_after_line(self) -> int | None:
-        assert self.front_app is not None
+        if self.front_app is None:
+            return None
         front = None
         for i in range(max(1, round(RETARGET_WAIT_S / RETARGET_POLL_S))):
             if i:

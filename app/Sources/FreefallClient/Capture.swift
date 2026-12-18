@@ -76,6 +76,19 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     var gate = FrameGate()
     var seq: UInt32 = 0
     var lastSent: Double = -1
+    private var refreshRequested = false
+
+    /// Give the stream a chance to deliver the UI update first. On a quiet
+    /// screen use the same filtered snapshot path as the normal heartbeat.
+    func requestRefresh() {
+        queue.asyncAfter(deadline: .now() + 0.09) { [weak self] in
+            guard let self, !self.stopped, self.options.maxFPS >= 6,
+                  self.movingTo == nil, !self.regionPending,
+                  self.clock.now() - self.lastSent >= 0.08 else { return }
+            self.refreshRequested = true
+            self.quietTick()
+        }
+    }
     let ci = CIContext(options: [.cacheIntermediates: false])
     var display: DisplayGeometry
     public private(set) var framesSeen = 0
@@ -556,7 +569,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     func quietTick() {
         guard !stopped, !snapshotPending, !regionPending else { return }
         let asked = clock.now()
-        guard asked - lastCallback >= options.heartbeat, asked - lastSent >= options.heartbeat else { return }
+        guard refreshRequested || (asked - lastCallback >= options.heartbeat && asked - lastSent >= options.heartbeat) else { return }
         snapshotPending = true
         let generation = filterGeneration
         snapshot(configuration(for: display)) { [weak self] pb in
@@ -601,7 +614,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         CVPixelBufferUnlockBaseAddress(pb, .readOnly)
         guard let grid else { return }
         let changed = gate.feed(grid, width: w, height: h)
-        if changed != nil || clock.now() - lastSent >= options.heartbeat {
+        if changed != nil || refreshRequested || clock.now() - lastSent >= options.heartbeat {
             // An empty rect marks a heartbeat: same picture, nothing to re-check.
             emit(pb, width: w, height: h, changed: changed ?? [], area: area, captured: captured)
         }
@@ -702,6 +715,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         seq &+= 1
         let ts = clock.now()
         lastSent = ts
+        refreshRequested = false
         framesSent += 1
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
                               cropped: area != fullDisplay, windows: windows, captured: captured))

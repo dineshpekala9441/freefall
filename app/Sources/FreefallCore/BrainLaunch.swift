@@ -68,6 +68,7 @@ public enum BrainLaunch {
     /// falls back to an offline checker without one). Other saved keys stay
     /// in the Keychain.
     public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
+        if name == ChatGPTPlan.providerName { return [] }
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
         let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY", "gemini-duplex": "GEMINI_API_KEY",
                        "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
@@ -300,9 +301,14 @@ public enum BrainLaunch {
         guard let components = URLComponents(string: trimmed),
               let scheme = components.scheme?.lowercased(), ["ws", "wss"].contains(scheme),
               let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil,
               components.fragment == nil,
               components.port.map({ (1...65535).contains($0) }) ?? true
         else { return nil }
+        // Screen and audio are sensitive. A remote brain must use TLS; a
+        // plain WebSocket is allowed only on the local machine (including SSH tunnels).
+        let localHost = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard scheme == "wss" || ["127.0.0.1", "localhost", "::1"].contains(localHost) else { return nil }
         return components.url
     }
 
@@ -375,7 +381,7 @@ public enum BrainLaunch {
         /// Shown in Settings > Voice; English names, codes as Whisper takes them.
         public static let languages: [(code: String, name: String)] = [
             ("", "Detect automatically"), ("en", "English"), ("es", "Spanish"), ("fr", "French"),
-            ("de", "German"), ("pt", "Portuguese (Brazil)"), ("ar", "Arabic"), ("hi", "Hindi"),
+            ("de", "German"), ("pt", "Portuguese (Brazil)"), ("ar", "Arabic"), ("hi", "Hindi"), ("te", "Telugu (తెలుగు)"),
             ("zh", "Chinese"), ("ja", "Japanese"), ("ko", "Korean"), ("ru", "Russian"),
         ]
 

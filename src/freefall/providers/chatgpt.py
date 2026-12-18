@@ -41,6 +41,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from collections import deque
 from glob import glob
 from pathlib import Path
@@ -91,6 +92,8 @@ DISABLE_FEATURES = (
     "unified_exec",
     "apps",
     "plugins",
+    "remote_plugin",
+    "network_proxy",
     "browser_use",
     "browser_use_external",
     "computer_use",
@@ -181,6 +184,8 @@ def _candidate_dirs(home: Path) -> list[str]:
         str(home / ".cargo/bin"),
     ]
     dirs += sorted(glob(str(home / ".nvm/versions/node/*/bin")), reverse=True)
+    if sys.platform == "darwin":
+        dirs.append("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS")
     return dirs
 
 
@@ -277,16 +282,6 @@ _ENV_KEEP = {
     "LANG",
     "TERM",
     "CODEX_HOME",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "HTTPS_PROXY",
-    "HTTP_PROXY",
-    "NO_PROXY",
-    "ALL_PROXY",
-    "https_proxy",
-    "http_proxy",
-    "no_proxy",
-    "all_proxy",
     "__CF_USER_TEXT_ENCODING",
 }
 
@@ -353,6 +348,25 @@ def available_features(codex: str, run: Callable[..., Any] = _run) -> set[str]:
 
 MCP_LIST_FAILED = "could not list Codex MCP servers, so Freefall cannot turn them off"
 
+# The ChatGPT plan must remain on OpenAI's own endpoints, even when the user's
+# general Codex configuration points at a compatible proxy or another provider.
+# Disable optional data exporters and external notifications for this process.
+CHATGPT_CONFIG = (
+    'model_provider="openai"',
+    'openai_base_url="https://chatgpt.com/backend-api/codex"',
+    'chatgpt_base_url="https://chatgpt.com/backend-api/"',
+    'forced_login_method="chatgpt"',
+    'web_search="disabled"',
+    "analytics.enabled=false",
+    'otel.exporter="none"',
+    'otel.trace_exporter="none"',
+    'otel.metrics_exporter="none"',
+    "otel.log_user_prompt=false",
+    "notify=[]",
+    'history.persistence="none"',
+    "feedback.enabled=false",
+)
+
 
 def mcp_server_names(codex: str, run: Callable[..., Any] = _run, flags: Sequence[str] = ()) -> list[str] | None:
     """Names of every MCP server in the user's Codex config (only the names are
@@ -387,10 +401,11 @@ def launch_argv(codex: str, run: Callable[..., Any] = _run) -> list[str]:
             "Update Codex (`codex --version`) and try again."
         )
     flags = [x for f in DISABLE_FEATURES if f in features for x in ("--disable", f)]
+    flags += [x for setting in CHATGPT_CONFIG for x in ("-c", setting)]
     names = mcp_server_names(codex, run, flags)
     if names is None:
         raise ProviderError(MCP_LIST_FAILED)
-    argv = [codex, "app-server", *flags, "-c", 'web_search="disabled"']
+    argv = [codex, "app-server", *flags]
     for name in names:  # every server, also those already off: the override is what we can prove
         if not _BARE_KEY.match(name):
             raise ProviderError(
@@ -498,8 +513,10 @@ class ProcessTransport(Transport):
         self._err_task = asyncio.create_task(self._drain_stderr())
 
     async def _drain_stderr(self) -> None:
-        assert self.proc and self.proc.stderr
-        while line := await self.proc.stderr.readline():
+        if self.proc is None or self.proc.stderr is None:
+            return
+        stderr = self.proc.stderr
+        while line := await stderr.readline():
             self._err.append(line.decode("utf-8", "replace").rstrip())
 
     def stderr_tail(self) -> str:
@@ -515,10 +532,12 @@ class ProcessTransport(Transport):
             raise ProviderError("the Codex CLI closed its input") from exc
 
     async def recv(self) -> dict | None:
-        assert self.proc and self.proc.stdout
+        if self.proc is None or self.proc.stdout is None:
+            raise ProviderError("the Codex CLI is not running")
+        stdout = self.proc.stdout
         while True:
             try:
-                line = await self.proc.stdout.readline()
+                line = await stdout.readline()
             except (ValueError, asyncio.LimitOverrunError):
                 continue  # an oversized line: skip it rather than stall
             if not line:
@@ -682,6 +701,15 @@ async def shared_client(
         client = CodexClient(transport)
         try:
             await client.start()
+            if isinstance(client.account, dict) and client.account.get("type") == "chatgpt":
+                result = await client.request("config/read", {"includeLayers": False})
+                config = result.get("config", {}) if isinstance(result, dict) else {}
+                if (
+                    config.get("model_provider") != "openai"
+                    or config.get("forced_login_method") != "chatgpt"
+                    or (config.get("analytics") or {}).get("enabled") is not False
+                ):
+                    raise ProviderError("Codex did not confirm the restricted ChatGPT configuration")
             await verify_no_mcp(client, disabled_mcp_servers(argv))
         except BaseException:
             await client.close()
@@ -692,6 +720,9 @@ async def shared_client(
             # one to see it (public #1533).
             await client.close()
             raise ProviderError(f"the Codex CLI is not signed in. {SIGN_IN_HINT}")
+        if not isinstance(client.account, dict) or client.account.get("type") != "chatgpt":
+            await client.close()
+            raise ProviderError(f"Freefall requires a ChatGPT account for this connection. {SIGN_IN_HINT}")
         _CLIENTS[key] = client
         return client
 
@@ -755,6 +786,7 @@ class ChatGPTProvider:
         argv: list[str] | None = None,
         transport_factory: Callable[[list[str], str | None], Transport] | None = None,
         turn_timeout_s: float = 90.0,
+        single_batch: bool = False,
     ):
         self.model = "" if model in ("", "default") else model
         self.name = f"chatgpt:{self.model or 'default'}"
@@ -764,6 +796,7 @@ class ChatGPTProvider:
         self._argv = argv
         self._factory = transport_factory
         self.turn_timeout_s = turn_timeout_s
+        self.single_batch = single_batch
         self.timing = StreamTiming()
 
     def _launch(self) -> list[str]:
@@ -794,6 +827,7 @@ class ChatGPTProvider:
             "sandbox": "read-only",
             "approvalPolicy": "never",
             "ephemeral": True,
+            "modelProvider": "openai",
             "dynamicTools": [TOOL_SPEC],
             "config": {"web_search": "disabled"},
             "serviceName": "freefall",
@@ -819,6 +853,8 @@ class ChatGPTProvider:
         thread_id = str(((started or {}).get("thread") or {}).get("id") or "")
         if not thread_id:
             raise ProviderError("Codex thread/start returned no thread id")
+        if (started or {}).get("modelProvider") != "openai":
+            raise ProviderError("Codex did not confirm the OpenAI model provider; screen data was withheld")
         queue = client.subscribe(thread_id)
         turn_id = ""
         finished = False
@@ -883,6 +919,11 @@ class ChatGPTProvider:
                             sent_lines += 1
                             yield Delta(line + "\n", attempt_len, attempt)
                             attempt_len += len(line) + 1
+                        # The app requests one complete tool batch per frame.
+                        # The next step needs a new observation, not the CLI's
+                        # closing prose. The finally block releases this turn.
+                        if self.single_batch and lines and turn_id:
+                            return
                         continue
                     await self._deny(client, msg)
                     raise ProviderError(
@@ -959,4 +1000,5 @@ def create(model: str, config: Any) -> ChatGPTProvider:
         codex_bin=find_codex(config),
         workdir=str(data_dir / "chatgpt-workdir"),
         effort=getattr(config, "codex_effort", "low"),
+        single_batch=getattr(config, "chatgpt_only", False),
     )

@@ -63,6 +63,9 @@ public final class SystemSpeech: SpeechEngine {
     let synth = AVSpeechSynthesizer()
     let voice: AVSpeechSynthesisVoice?
     let rate: Float
+    private lazy var teluguVoice = AVSpeechSynthesisVoice.speechVoices()
+        .filter { $0.language.hasPrefix("te-") }
+        .max { $0.quality.rawValue < $1.quality.rawValue }
 
     public init(voice: String? = nil, rate: Double = 0.5) {
         self.voice = voice.flatMap { AVSpeechSynthesisVoice(identifier: $0) }
@@ -76,7 +79,10 @@ public final class SystemSpeech: SpeechEngine {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return nil }
         let u = AVSpeechUtterance(string: t)
-        u.voice = voice
+        // A quoted word should not switch the voice for an entire sentence.
+        let telugu = t.unicodeScalars.filter { (0x0C00...0x0C7F).contains($0.value) }.count
+        let latin = t.unicodeScalars.filter { (65...90).contains($0.value) || (97...122).contains($0.value) }.count
+        u.voice = telugu > 0 && telugu >= latin ? (teluguVoice ?? voice) : voice
         u.rate = rate
         return u
     }
@@ -87,12 +93,18 @@ public final class SystemSpeech: SpeechEngine {
     }
 
     public func stop() { synth.stopSpeaking(at: .immediate) }
+    public var isSpeaking: Bool { synth.isSpeaking }
 
     /// Installed voices for the Settings picker: (identifier, "Name (language)").
     public static var voices: [(id: String, name: String)] {
         AVSpeechSynthesisVoice.speechVoices()
-            .sorted { ($0.language, $0.name) < ($1.language, $1.name) }
-            .map { ($0.identifier, "\($0.name) (\($0.language))") }
+            .sorted { ($0.language, -$0.quality.rawValue, $0.name) < ($1.language, -$1.quality.rawValue, $1.name) }
+            .map { voice in
+                let name = voice.identifier.hasPrefix("com.apple.siri.natural.")
+                    ? "Siri \(voice.name)" : voice.name
+                let quality = voice.quality == .premium ? ", premium" : (voice.quality == .enhanced ? ", enhanced" : "")
+                return (voice.identifier, "\(name) (\(voice.language)\(quality))")
+            }
     }
 }
 

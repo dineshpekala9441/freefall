@@ -93,6 +93,22 @@ def test_every_python_dependency_is_pinned_exactly(gate, tmp_path):
     assert lines and all("==" in line and ";" not in line for line in lines)
 
 
+def test_source_locks_match_every_group_and_require_hashes(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("source_deps", ROOT / "scripts" / "ci" / "source_deps.py")
+    source_deps = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(source_deps)
+    source_deps.check()
+    lock = tmp_path / "requirements.txt"
+    monkeypatch.setitem(source_deps.LOCKS, "source", lock)
+    lock.write_text("setuptools==84.2.1\n")
+    with pytest.raises(ValueError, match="lacks hashes"):
+        source_deps.check_lock("source", ["setuptools==84.2.1"])
+    lock.write_text("setuptools==84.2.1 \\\n    --hash=sha256:" + "a" * 64 + "\n")
+    source_deps.check_lock("source", ["setuptools==84.2.1"])
+    with pytest.raises(ValueError, match="does not match"):
+        source_deps.check_lock("source", ["setuptools==84.2.2"])
+
+
 def test_leak_patterns(gate):
     home = "/" + "Users/" + "someone/project"
     assert gate.MACHINE_PATH.search(home)

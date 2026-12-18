@@ -65,6 +65,32 @@ def is_local(kind: str, spec: str, cfg: Config) -> bool:
 OFFLINE_STT = frozenset({"fake", "off"})
 
 
+def restrict_chatgpt(cfg: Config) -> None:
+    """The ChatGPT plan alone receives prompts and screen frames.
+
+    Even a previously configured hosted checker, speech engine, pointer, or
+    Live model must not receive information from this connection.
+    """
+    from ..audio import local_speech
+
+    cfg.chatgpt_only = True
+    cfg.decider = "local"
+    cfg.allowed_providers = []
+    cfg.allowed_deciders = []
+    cfg.live_provider = ""
+    cfg.grounder = ""
+    cfg.pointer = ""
+    if not local_speech.is_local(cfg.stt):
+        cfg.stt = "off"  # the Mac app falls back to on-device Apple speech
+    cfg.confirmations = True
+    cfg.risk_check = "mutating"
+    cfg.risk_threshold = min(cfg.risk_threshold, 0.6)
+    cfg.risk_fast_path = False
+    cfg.log_sessions = False
+    cfg.app_notes = False
+    cfg.kept_local.append("ChatGPT-only mode: other providers, remote speech, pointer, and Live are disabled")
+
+
 def stt_is_local(spec: str, cfg: Config) -> bool:
     """True when speech-to-text `spec` keeps the voice on this computer."""
     from ..audio import local_speech
@@ -144,6 +170,12 @@ def check(kind: str, spec: object, cfg: Config) -> str:
     if not isinstance(spec, str) or not spec.strip() or len(spec) > 256:
         raise ValueError(f"invalid {kind}")
     spec = spec.strip()
+    if cfg.chatgpt_only:
+        if kind == "decider" and spec == "local":
+            return spec
+        if kind == "provider" and split_spec(spec)[0] in ("chatgpt", "codex"):
+            return spec
+        raise ValueError(f"{kind} is disabled by ChatGPT-only mode")
     allowed = [s for s in configured(kind, cfg) if isinstance(s, str) and s.strip()]
     if any(_same(spec, a) for a in allowed) or is_local(kind, spec, cfg):
         return spec

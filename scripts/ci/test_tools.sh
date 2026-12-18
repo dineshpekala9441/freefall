@@ -21,6 +21,8 @@ check ci-types python
 check fmt python
 check ci-secrets gitleaks
 check ci-deps 'cargo-deny python'
+check ci-source-security python
+printf '%s\n' "$plan" | grep -q '/ruff check --select S'
 check ci-workflows 'actionlint python'
 stdlib_scans='leaks conflicts'
 for scan in $stdlib_scans; do

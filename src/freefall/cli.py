@@ -130,6 +130,7 @@ def _key_vendor(spec: str) -> str | None:
         "chatgpt",
         "codex",
         "parakeet",
+        "indic",
         "canary",
         "whisper",
     }:
@@ -1546,7 +1547,9 @@ def build_parser() -> argparse.ArgumentParser:
     lb.add_argument("--json", help="also copy results.json here")
     b.set_defaults(func=cmd_bench)
     serve = sub.add_parser("serve", help="listen for v1 app sessions")
-    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument(
+        "--host", default="127.0.0.1", help="loopback address only (use an SSH tunnel for remote access)"
+    )
     serve.add_argument("--port", type=int, default=8765)
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
@@ -1571,7 +1574,7 @@ def build_parser() -> argparse.ArgumentParser:
         "model",
         nargs="?",
         default="parakeet:v3",
-        choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
+        choices=["parakeet:v3", "indic:te", "canary:180m-flash", "whisper:small", "whisper:turbo"],
     )
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
@@ -1804,10 +1807,16 @@ def exit_with_app(stdin=None) -> None:
 
 
 def cmd_serve(args):
-    from .server import serve
+    from .server import ServerConfigurationError, serve, validate_listen_host
+
+    try:
+        host = validate_listen_host(args.host)
+    except ServerConfigurationError as exc:
+        print(f"error: cannot listen on {args.host}:{args.port}: {exc}", file=sys.stderr)
+        return 2
 
     cfg = _config_from_args(args)
-    if getattr(args, "runs_dir", None):
+    if getattr(args, "runs_dir", None) and not cfg.chatgpt_only:
         cfg.log_sessions = True
     if getattr(args, "only_named_hosted", False):
         from .safety.egress import keep_unnamed_local
@@ -1844,12 +1853,16 @@ def cmd_serve(args):
     if not 0 <= args.port <= 65535:
         print(f"error: port must be 0-65535, got {args.port}", file=sys.stderr)
         return 2
+    url_host = f"[{host}]" if ":" in host else host
     print(
-        f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
+        f"brain listening on ws://{url_host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
         flush=True,
     )
     try:
-        asyncio.run(serve(args.host, args.port, cfg))
+        asyncio.run(serve(host, args.port, cfg))
+    except ServerConfigurationError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):

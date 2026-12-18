@@ -1,7 +1,7 @@
 """Speech-to-text on this computer: a small catalog of open models, run by
 ONNX Runtime on the CPU through onnx-asr.
 
-Specs: `parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`.
+Specs: `parakeet:v3`, `indic:te`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`.
 A model is fetched once with `freefall speech-model install <spec>`, pinned to
 one revision and checked against the hashes below. After that nothing leaves
 the machine to transcribe.
@@ -22,6 +22,7 @@ import shutil
 import sys
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -64,15 +65,32 @@ class LocalModel:
     revision: str
     files: dict[str, tuple[str, int, str]]  # saved name: (name in the repo, bytes, sha256)
     kind: str  # onnx-asr's model type
-    variant: str  # the file name suffix onnx-asr looks for
+    variant: str | None  # the file name suffix onnx-asr looks for
     languages: tuple[str, ...] = ()  # must be told the language, one of these; () detects it
 
 
 MODELS = {
+    "indic:te": LocalModel(
+        "indicconformer-te",
+        "OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-te-onnx",
+        "d952dec2a1d256a1569cdfc9a9615cba05a1a2e3",
+        {
+            "config.json": ("config.json", 119, "4bfb1d53736f8b675b784d6ece61f5b8e7ae73ca2c0ed4c232e9135ac44ab909"),
+            "vocab.txt": ("vocab.txt", 2706, "dc0b7bbb9eca8d3c8aebf1eb86e3144c90d692b4008cf5a32d46437b942b23ac"),
+            "model.onnx": ("model.onnx", 685514, "3ed6bfab7afc58a7b6924c6f45c060c75e7d45172dd624e51c38482f882514cc"),
+            "model.onnx_data": (
+                "model.onnx_data",
+                481381380,
+                "1339480ac6d25a25c044b372a6ade4b67122e2bf4287ec7aac7149f9e291b703",
+            ),
+        },
+        "nemo-conformer-ctc",
+        None,
+    ),
     "parakeet:v3": LocalModel(
         "parakeet-tdt-0.6b-v3-int8",
         "istupakov/parakeet-tdt-0.6b-v3-onnx",
-        "36f28a2de19134f6ff12d6fe9da639041b92ae7f",
+        "676e7dfc730a954fba4463b3c03611ab513fa273",
         {
             "config.json": ("config.json", 131, "7bca5613d27a6afbd685bc7fed04a216e75370c5e62db1d14dbd97bbdc8b29cd"),
             "vocab.txt": ("vocab.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
@@ -337,6 +355,11 @@ def language(supported: tuple[str, ...]) -> str:
     return supported[0]
 
 
+# A single extra worker overlaps the two independent ONNX sessions.
+# _run serializes utterances so a draft and a final never compete.
+_english_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="english-asr")
+
+
 class Model:
     def __init__(self, spec: str):
         import numpy as np
@@ -353,6 +376,31 @@ class Model:
             m.kind, str(model_dir(spec)), quantization=m.variant, sess_options=opts, providers=["CPUExecutionProvider"]
         )
 
+        # Both recognizers stay warm. Explicit Telugu works on its own.
+        self.english = Model(DEFAULT).asr if spec == "indic:te" and installed(DEFAULT) else None
+
+    def bilingual(self, wave) -> str:
+        from .utterance import is_stop
+
+        pending = _english_worker.submit(self.english.with_timestamps().recognize, wave, sample_rate=RATE)
+        try:
+            telugu = self.asr.with_timestamps().recognize(wave, sample_rate=RATE)
+        finally:
+            english = pending.result()
+        # A short stop word can sound like an app name in the other language.
+        for result in (english, telugu):
+            if is_stop(result.text):
+                return result.text.strip()
+        # CTC often transcribes English names phonetically with high scores.
+        # Favor a clear Parakeet result, otherwise compare token confidence.
+        en = float(self.np.mean(english.logprobs)) if english.logprobs else -float("inf")
+        te = float(self.np.mean(telugu.logprobs)) if telugu.logprobs else -float("inf")
+        if max(en, te) < -0.8:
+            return ""
+        if en >= -0.16 or en >= te:
+            return english.text.strip()
+        return telugu.text.strip()
+
     def transcribe(self, pcm: bytes, rate: int, language_hint: str = "") -> str:
         np = self.np
         wave = np.frombuffer(pcm[: len(pcm) // 2 * 2], np.int16).astype(np.float32) / 32768
@@ -361,6 +409,22 @@ class Model:
             wave = np.interp(at, np.arange(len(wave)), wave).astype(np.float32)
         if len(wave) < RATE // 10:
             return ""
+        if self.spec == "indic:te":
+            # The CTC model can lose the first word after a long, silent
+            # pre-roll. Retain 40 ms before the first audible sample.
+            peak = float(np.max(np.abs(wave)))
+            if peak < 0.002:
+                return ""
+            audible = np.flatnonzero(np.abs(wave) > max(0.001, peak * 0.008))
+            if len(audible):
+                wave = wave[max(0, int(audible[0]) - RATE // 25) :]
+            if peak < 0.25:
+                wave = wave * min(8.0, 0.25 / peak)
+        if self.english is not None:
+            if not language_hint:
+                return self.bilingual(wave)
+            if language_hint == "en":
+                return str(self.english.recognize(wave, sample_rate=RATE)).strip()
         # The loaded model is shared. Override its default only for this utterance.
         options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
         return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()

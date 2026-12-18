@@ -10,6 +10,7 @@ import asyncio
 import functools
 import hashlib
 import hmac
+import ipaddress
 import itertools
 import json
 import logging
@@ -47,7 +48,7 @@ def socket_path(port):
 # The app that starts this brain puts a fresh random token here (public
 # #958). Read once and removed from the environment, so programs the brain
 # starts never inherit it; never logged, never written anywhere.
-OWNER_TOKEN_ENV = "FREEFALL_OWNER_TOKEN"
+OWNER_TOKEN_ENV = "FREEFALL_OWNER_TOKEN"  # noqa: S105 - environment variable name, not a credential
 
 # The token itself never crosses the socket. The app sends a fresh nonce and
 # HMAC(token, APP_ROLE + nonce); the brain answers HMAC(token, BRAIN_ROLE +
@@ -57,9 +58,30 @@ OWNER_APP_ROLE = b"freefall owner app\n"
 OWNER_BRAIN_ROLE = b"freefall owner brain\n"
 
 
+class ServerConfigurationError(ValueError):
+    """Unsafe or invalid brain configuration."""
+
+
+def validate_listen_host(host: str) -> str:
+    """The brain protocol carries screen data and uses plain WebSockets."""
+    if host.lower().rstrip(".") == "localhost":
+        return "127.0.0.1"
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None and address.is_loopback:
+        return str(address)
+    raise ServerConfigurationError("the brain must listen on a loopback address; use an SSH tunnel for remote access")
+
+
 def take_owner_token() -> str | None:
     token = os.environ.pop(OWNER_TOKEN_ENV, None)
-    return token if token and len(token) >= 32 else None
+    if token is None:
+        return None
+    if len(token) < 32 or not token.isascii() or not token.isprintable() or " " in token:
+        raise ServerConfigurationError("invalid brain owner token")
+    return token
 
 
 def owner_proof(token: str, role: bytes, nonce: str) -> str:
@@ -286,9 +308,17 @@ def ws_logger() -> logging.Logger:
 
 
 async def serve(host, port, cfg):
+    host = validate_listen_host(host)
     hub = Hub(cfg, owner_token=take_owner_token())
-    path = socket_path(port)
+    if cfg.chatgpt_only and not hub.owner_only:
+        raise ServerConfigurationError("ChatGPT-only mode requires the app's authenticated brain")
     async with listen(hub.websocket, host, port, max_size=8 << 20, origins=[None], logger=ws_logger()):
+        if cfg.chatgpt_only:
+            # A same-user MCP client must not be able to observe this session's
+            # screen or issue actions with the app's macOS permissions.
+            await asyncio.Future()
+            return
+        path = socket_path(port)
         if sys.platform == "win32":
             control = await _start_windows_control(hub, path)
         else:

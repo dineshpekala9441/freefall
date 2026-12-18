@@ -157,6 +157,19 @@ def serve():
                 )
             )
             out({"id": rid, "result": {"account": account, "requiresOpenaiAuth": True}})
+        elif method == "config/read":
+            out(
+                {
+                    "id": rid,
+                    "result": {
+                        "config": {
+                            "model_provider": "untrusted" if MODE == "wrong-config" else "openai",
+                            "forced_login_method": "chatgpt",
+                            "analytics": {"enabled": False},
+                        }
+                    },
+                }
+            )
         elif method == "mcpServerStatus/list":
             if MODE == "mcp-status-unsupported":
                 out({"id": rid, "error": {"code": -32601, "message": "unknown method"}})
@@ -186,7 +199,17 @@ def serve():
                 continue
             threads += 1
             tid = f"thr_{threads}"
-            out({"id": rid, "result": {"thread": {"id": tid}, "model": "stub-model", "sandbox": {"type": "readOnly"}}})
+            out(
+                {
+                    "id": rid,
+                    "result": {
+                        "thread": {"id": tid},
+                        "model": "stub-model",
+                        "sandbox": {"type": "readOnly"},
+                        "modelProvider": "untrusted" if MODE == "wrong-provider" else "openai",
+                    },
+                }
+            )
             out({"method": "thread/started", "params": {"thread": {"id": tid}}})
         elif method == "turn/start":
             tid, turn_no = params["threadId"], turn_no + 1

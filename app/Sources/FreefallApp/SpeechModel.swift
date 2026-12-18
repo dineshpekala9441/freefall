@@ -121,9 +121,15 @@ struct SpeechRecognitionSection: View {
     var body: some View {
         Section(header: FormHeader("Speech recognition")) {
             Picker("Understand speech with", selection: $state.speechModel) {
-                Text("Cloud").tag("")
+                Text(state.chatGPTOnly ? "Apple on-device speech" : "Cloud").tag("")
                 ForEach(LocalSpeechModel.all.filter { models.state($0.id) == .ready || $0.id == state.speechModel }) {
                     Text($0.name + " (on this Mac)").tag($0.id)
+                }
+            }
+            Picker("Language", selection: Binding(get: { state.voiceLanguage }, set: selectLanguage)) {
+                ForEach(BrainLaunch.Voice.languages, id: \.code) { language in
+                    Text(language.name).tag(language.code)
+                        .disabled(language.code == "te" && models.state("indic:te") != .ready)
                 }
             }
             Text(note).font(T.callout).foregroundStyle(P.ink2)
@@ -173,8 +179,30 @@ struct SpeechRecognitionSection: View {
         }
     }
 
+    private func selectLanguage(_ code: String) {
+        state.voiceLanguage = code
+        if code == "te" && state.speechModel != "indic:te" {
+            state.speechModel = "indic:te"
+            return
+        }
+        if state.speechModel == "indic:te", !code.isEmpty, code != "te", models.state("parakeet:v3") == .ready {
+            state.speechModel = "parakeet:v3"
+            return
+        }
+        if state.live && state.chatGPTOnly {
+            state.endLive(notify: true)
+            state.wantsLive = true
+        }
+        state.brainSettingsChanged()
+    }
+
     var note: String {
-        state.speechModel.isEmpty
+        if state.speechModel == "indic:te" {
+            if models.state("parakeet:v3") != .ready { return "Download Parakeet v3 too for English and Telugu." }
+            return "Choose Detect automatically for English and Telugu, or Telugu for Telugu only."
+        }
+        if state.chatGPTOnly { return "Speech recognition stays on this Mac. Only the text of your request goes to ChatGPT." }
+        return state.speechModel.isEmpty
             ? "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."
             : "Used for the talk keys. Your voice stays on this Mac; the text of what you say still goes to your model. Live mode stays off while a model here is in use, because it streams your voice to its model."
     }

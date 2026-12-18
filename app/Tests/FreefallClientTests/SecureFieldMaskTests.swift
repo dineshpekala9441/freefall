@@ -150,6 +150,7 @@ import Testing
         let box = Box()
         m.now = { box.t }
         m.trusted = { box.trusted }
+        m.appTrusted = { _ in false }
         m.background = { box.queued.append($0) }
         m.focused = focused
         m.scan = { pid in box.scans += 1; return .init(rects: pid == 42 ? [CGRect(x: 10, y: 10, width: 5, height: 5)] : []) }
@@ -242,6 +243,17 @@ import Testing
         box.trusted = true
         box.t = 1.5
         #expect(m.verdict(.screen(front: nil)) == .mask([]))
+    }
+
+    @Test func verifiedAppOnlyPermissionStillRequiresPasswordFieldChecks() {
+        let (m, box) = mask { _ in .secure(Self.secureField) }
+        box.trusted = false
+        m.appTrusted = { $0 == 42 }
+        #expect(m.verdict(.screen(front: 42)) == .hold(.noAccess))
+        #expect(m.verdict(.app(7)) == .hold(.noAccess))
+        #expect(m.verdict(.app(42)) == .mask([Self.secureField]))
+        m.focused = { _ in .noAccess }
+        #expect(m.verdict(.app(42)) == .hold(.noAccess))
     }
 
     // MARK: A hold that lasts

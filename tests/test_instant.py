@@ -136,6 +136,12 @@ def test_padded_requests_match_or_fall_through_promptly():
     assert min(elapsed) < 0.05, elapsed
 
 
+def test_music_app_and_folder_are_distinct_on_macos():
+    assert instant.match("Open Music", platform="macos") == instant.Intent("open", text="Music.app")
+    assert instant.match("Open the Music app", platform="macos") == instant.Intent("open", text="Music.app")
+    assert instant.match("Open the Music folder", platform="macos") == instant.Intent("open", text="~/Music")
+
+
 def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
     last = (100.0, 0, 360)
     again = instant.match("again", last_scroll=last, now=114.9)
@@ -609,3 +615,26 @@ def test_open_refusals_stay_instant_and_never_call_planner(
 
     asyncio.run(run())
     assert net.calls == []
+
+
+def test_telugu_shortcuts_only_match_complete_known_commands_on_mac():
+    from freefall.instant import match
+
+    assert match("క్యాలిక్యులేటర్ తెరవండి.", platform="macos").text == "Calculator"
+    assert match("Open Chrome.", platform="macos").text == "Google Chrome"
+    assert match("కిందికి స్క్రోల్ చేయండి", platform="macos").dy > 0
+    assert match("సఫారీ ఓపెన్ చేయి", platform="macos").text == "Safari"
+    assert match("సఫారీ ఓపెన్ చేయి", platform="windows") is None
+    assert match("మెయిల్ తెరవండి మరియు సందేశం రాయండి", platform="macos") is None
+
+
+def test_bilingual_mac_shortcuts_use_existing_command_gates():
+    from freefall.instant import match
+
+    for phrase in ["Chrome ఓపెన్ చెయ్", "క్రోమ్ open చేయి", "Chrome open cheyyi", "switch to Chrome", "open క్రోమ్"]:
+        assert match(phrase, platform="macos").text == "Google Chrome"
+    assert match("కిందికి scroll చేయండి", platform="macos").dy > 0
+    assert match("కొత్త ట్యాబ్ open చేయి", platform="macos", app="Safari").kind == "press"
+    assert match("కొత్త ట్యాబ్ open చేయి", platform="macos", app="Mail") is None
+    for phrase in ["Chrome open cheyyi and send it", "సకారీ ఓపెన్ చేయి", "Chrome ఓపెన్ చేయవద్దు"]:
+        assert match(phrase, platform="macos") is None

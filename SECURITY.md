@@ -4,7 +4,7 @@ Freefall can see your screen and, in `--live` mode, control your mouse and keybo
 
 ## Reporting a vulnerability
 
-Please report privately to the maintainers (open a private security advisory on the repository once it is public). Do not open a public issue for vulnerabilities. We aim to reply within 7 days.
+Please report privately through [GitHub's vulnerability reporting](https://github.com/dineshpekala9441/freefall/security/advisories/new). Do not open a public issue for vulnerabilities.
 
 ## What the project guarantees
 
@@ -15,6 +15,8 @@ Please report privately to the maintainers (open a private security advisory on 
 - **No remote telemetry.** Timing logs are local JSONL files under `runs/`. Nothing is sent anywhere except the model and decision providers you configure.
 - **No keys on disk.** Keys are read from environment variables at call time. Config files only name the variable. Logs record variable names, never values. Provider error messages are reduced to the error text.
 - **Pinned dependencies.** Exact versions in `pyproject.toml`.
+- **Brain transport.** The plain WebSocket brain listens on loopback only. The macOS client requires TLS for remote brain connections, rejects embedded URL credentials and refuses redirects. A malformed app owner token fails closed. Use a trusted SSH tunnel or authenticated TLS proxy to reach a remote brain.
+- **Continuous checks.** CI audits the Python project pins and both installer locks, the CI tooling lock, all Rust features, Git history, Python source and GitHub Actions. The security checks run on every pull request, main branch push and weekly; CodeQL covers Python, Rust, Swift and Actions.
 
 ## What you should know
 

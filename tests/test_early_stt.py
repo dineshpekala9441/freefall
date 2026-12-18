@@ -335,3 +335,20 @@ def test_a_dropped_recording_never_uses_its_early_transcript(monkeypatch):
             assert not s.tasks.list()
 
     asyncio.run(run())
+
+
+def test_live_draft_is_display_only_even_when_it_sounds_complete():
+    async def run():
+        stt = CountingSTT(text="open mail")
+        early = EarlyTranscriber(stt, RATE, captions=True)
+        prefix = feed_all(early, voiced(900))
+        await asyncio.sleep(0.01)
+        assert early.preview() is None
+        assert early.caption() == "open mail"
+        assert early.caption() is None
+        assert await early.take() is None
+        stt.text = "open mail and find the draft"
+        early.feed(quiet(500), prefix + quiet(500))
+        assert await early.take() == stt.text
+
+    asyncio.run(run())

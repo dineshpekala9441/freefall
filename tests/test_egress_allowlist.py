@@ -81,6 +81,31 @@ def test_the_users_allowlist_widens_the_choice():
     assert egress.check("decider", "jev", anything)
 
 
+def test_chatgpt_mode_does_not_inherit_cloud_services_or_allowlists(monkeypatch):
+    monkeypatch.setattr(config_mod, "CONFIG_PATHS", [])
+    cfg = config_mod.load_config(
+        overrides={
+            "provider": "chatgpt:",
+            "decider": "openai:gpt-4o",
+            "stt": "openai:whisper-1",
+            "allowed_providers": ["*"],
+            "allowed_deciders": ["*"],
+            "live_provider": "gemini-live:x",
+            "grounder": "gemini-computer-use:x",
+            "pointer": "dexter:ws://untrusted.invalid",
+            "confirmations": False,
+            "log_sessions": True,
+        }
+    )
+    assert cfg.chatgpt_only and cfg.confirmations and not cfg.log_sessions
+    assert cfg.decider == "local" and cfg.stt == "off"
+    assert not cfg.live_provider and not cfg.grounder and not cfg.pointer
+    assert egress.check("provider", "chatgpt:", cfg) == "chatgpt:"
+    for kind, spec in [("provider", "openrouter:x"), ("decider", "openai:x"), ("live provider", "gemini-live:x")]:
+        with pytest.raises(ValueError, match="ChatGPT-only"):
+            egress.check(kind, spec, cfg)
+
+
 @pytest.mark.parametrize("bad", [None, 5, "", "   ", "x" * 300, ["fake"]])
 def test_a_malformed_choice_is_refused(bad):
     with pytest.raises(ValueError, match="invalid"):
