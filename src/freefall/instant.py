@@ -278,6 +278,7 @@ def match(
     if verb == "open" and rest:
         name = re.sub(r"^(the|my)\s+", "", rest, flags=re.I).strip()
         name = re.sub(r"\s(app|application)$", "", name, flags=re.I).strip()
+        folder_requested = bool(re.search(r"\sfolder$", name, flags=re.I))
         name = re.sub(r"\sfolder$", "", name, flags=re.I).strip()
         if (
             not name
@@ -289,6 +290,10 @@ def match(
             or name.lower() in {"tab", "window", "it", "this", "that", "up", "a new tab", "new tab"}
         ):
             return None
+        # On macOS Music is an application as well as a home folder. Keep
+        # the user's explicit folder request distinct from opening Music.app.
+        if resolve_platform(platform) == "macos" and name.lower() == "music":
+            return Intent("open", text="~/Music" if folder_requested else "Music.app")
         return Intent("open", text=name)
 
     m = _SCROLL.match(low)

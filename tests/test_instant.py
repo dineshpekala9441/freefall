@@ -136,6 +136,12 @@ def test_padded_requests_match_or_fall_through_promptly():
     assert min(elapsed) < 0.05, elapsed
 
 
+def test_music_app_and_folder_are_distinct_on_macos():
+    assert instant.match("Open Music", platform="macos") == instant.Intent("open", text="Music.app")
+    assert instant.match("Open the Music app", platform="macos") == instant.Intent("open", text="Music.app")
+    assert instant.match("Open the Music folder", platform="macos") == instant.Intent("open", text="~/Music")
+
+
 def test_again_and_a_little_more_only_within_15_s_of_a_scroll():
     last = (100.0, 0, 360)
     again = instant.match("again", last_scroll=last, now=114.9)

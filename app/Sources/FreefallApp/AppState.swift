@@ -140,14 +140,24 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
+            if mode != oldValue, answerIsProblem {
+                answer = nil
+                answerNote = nil
+                answerIsProblem = false
+            }
             if mode != oldValue, let active = session {
+                let wasFirstLook = firstLook
+                let resumeLocalLive = localLive
                 active.close()
                 session = nil
                 status = .off
                 cancelFirstLook("Stopped: the mode changed.")
-                // Live sends no request that would reconnect: without a new
-                // session its open mic would stream to nothing.
-                if live { connect() }
+                // Refresh the brain's mode immediately and retain an explicit
+                // hands-free session while reconnecting to the new mode.
+                if !wasFirstLook {
+                    if resumeLocalLive { wantsLive = true }
+                    connect()
+                }
             }
         }
     }
@@ -340,6 +350,7 @@ final class AppState: ObservableObject {
     @Published var live = false
     @Published var liveDetail: String?
     private var localLive = false
+    private var localLiveModel: String?
     private var localVoice = LocalVoiceEndpoint()
     private var localVoiceGeneration = UUID()
     private var localVoiceTask: Task<Void, Never>?
@@ -350,7 +361,12 @@ final class AppState: ObservableObject {
         didSet {
             guard speechModel != oldValue else { return }
             defaults.set(speechModel, forKey: "speechModel")
-            if !speechModel.isEmpty && live { endLive(notify: true) }
+            if localLive {
+                endLive(notify: true)
+                wantsLive = true
+            } else if !speechModel.isEmpty && live {
+                endLive(notify: true)
+            }
             brainSettingsChanged()
         }
     }
@@ -564,6 +580,7 @@ final class AppState: ObservableObject {
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
     @Published var brainReportsVoiceLocal: Bool?
+    private var brainReportsSTT: String?
     /// The planner, safety check and speech-to-text the connected brain
     /// reported (`session.created`; speech-to-text only when it leaves the
     /// Mac). A brain the app did not start can use other companies than the
@@ -739,7 +756,9 @@ final class AppState: ObservableObject {
         return "\(p.name) needs a key. Paste it in Settings > Models."
     }
 
-    var current: TaskRecord? { tasks.first { $0.state == "active" } }
+    var current: TaskRecord? {
+        TaskBook.activeIndex(session: brainSession, in: tasks).map { tasks[$0] }
+    }
     var recent: [TaskRecord] { Array(tasks.filter { $0.state != "active" }.prefix(3)) }
 
     // MARK: - Session
@@ -756,6 +775,7 @@ final class AppState: ObservableObject {
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
+        brainReportsSTT = nil
         brainReportsSpecs = []
         brainReportsDecider = nil
         // Nothing is captured or sent before the user accepted the disclosure.
@@ -969,6 +989,7 @@ final class AppState: ObservableObject {
             self.status = .connected
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
+            self.brainReportsSTT = created.stt
             self.brainReportsDecider = created.decider
             // An older brain reports its planner and checker but not `stt`:
             // its speech-to-text is named as unknown unless the voice stays here.
@@ -1035,13 +1056,21 @@ final class AppState: ObservableObject {
             self?.demoSaid = text
             self?.showAnswer(text)
         }
-        s.events.label = { [weak self] l in self?.label = BuddyState(label: l.label) }
+        s.events.label = { [weak self] l in
+            self?.label = BuddyState(label: l.label)
+            if l.label == AgentLabel.paused.rawValue, self?.localLive == true {
+                self?.endLive(notify: false)
+            }
+        }
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
         s.events.task = { [weak self] t in
             self?.taskUpdated(t)
-            if t.state != "active" { self?.localVoiceWaitingUntil = 0 }
+            if t.state != "active" {
+                self?.localVoiceWaitingUntil = 0
+                self?.refreshLocalLiveDetail()
+            }
         }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
@@ -1049,6 +1078,7 @@ final class AppState: ObservableObject {
         }
         s.events.error = { [weak self] e in
             self?.localVoiceWaitingUntil = 0
+            self?.refreshLocalLiveDetail()
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
@@ -1393,6 +1423,18 @@ final class AppState: ObservableObject {
             return
         }
         if listening { stopListening() }
+        if !speechModel.isEmpty {
+            guard brainReportsVoiceLocal == true, brainReportsSTT == speechModel else {
+                overlay.model.showError("The selected local speech model is not active. Reconnect Freefall.")
+                return
+            }
+            localLiveModel = speechModel
+            localLive = true
+            live = true
+            localVoiceGeneration = UUID()
+            startLocalLiveMicrophone()
+            return
+        }
         let recognizer = AppleOnDeviceSpeech()
         let locale = SpeechFallback.locale(voiceLanguage: voiceLanguage)
         guard recognizer.supportsOnDevice(locale) else {
@@ -1412,16 +1454,26 @@ final class AppState: ObservableObject {
                 self.overlay.model.showError("Allow Speech Recognition in System Settings.")
                 return
             }
-            self.mic.deviceID = self.chosenMicrophone
-            self.beginAudioCapture(requiresLive: true)
-            do { try self.mic.start() } catch {
-                self.endLive(notify: false)
-                self.overlay.model.showError("Microphone unavailable")
-                return
-            }
-            self.liveDetail = "Listening on this Mac"
-            self.overlay.model.set(state: .listening)
+            self.startLocalLiveMicrophone()
         }
+    }
+
+    private func refreshLocalLiveDetail() {
+        guard localLive else { return }
+        liveDetail = localLiveModel.flatMap { LocalSpeechModel.named($0)?.name }.map { "Listening with \($0) on this Mac" }
+            ?? "Listening on this Mac"
+    }
+
+    private func startLocalLiveMicrophone() {
+        mic.deviceID = chosenMicrophone
+        beginAudioCapture(requiresLive: true)
+        do { try mic.start() } catch {
+            endLive(notify: false)
+            overlay.model.showError("Microphone unavailable")
+            return
+        }
+        refreshLocalLiveDetail()
+        overlay.model.set(state: .listening)
     }
 
     private func acceptLocalVoice(_ chunk: Data) {
@@ -1437,6 +1489,23 @@ final class AppState: ObservableObject {
             return
         }
         guard now >= localVoiceResumeAt, let recording = localVoice.append(chunk) else { return }
+        if let model = localLiveModel {
+            // Only the app-owned, authenticated local brain may receive PCM,
+            // and it must explicitly report the selected on-device recognizer.
+            guard brainReportsVoiceLocal == true, brainReportsSTT == model else {
+                endLive(notify: false)
+                overlay.model.showError("Local speech model unavailable")
+                return
+            }
+            localVoiceWaitingUntil = now + 30
+            liveDetail = "Recognizing with \(LocalSpeechModel.named(model)?.name ?? "local speech model")"
+            session.resumeInput()
+            session.beginTalk()
+            audioSeq &+= 1
+            session.sendAudio(recording, seq: audioSeq)
+            session.endAudio()
+            return
+        }
         let generation = localVoiceGeneration
         let locale = SpeechFallback.locale(voiceLanguage: voiceLanguage)
         liveDetail = "Recognizing on this Mac"
@@ -1460,6 +1529,7 @@ final class AppState: ObservableObject {
         guard live else { return }
         let wasLocal = localLive
         localLive = false
+        localLiveModel = nil
         localVoiceGeneration = UUID()
         localVoiceTask?.cancel()
         localVoiceTask = nil
@@ -1470,7 +1540,9 @@ final class AppState: ObservableObject {
         liveDetail = nil
         mic.stop()
         endAudioCapture()
-        if notify && !wasLocal { session?.stopLive() }
+        if notify {
+            if wasLocal { session?.userStop() } else { session?.stopLive() }
+        }
         overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
     }
