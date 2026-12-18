@@ -155,18 +155,18 @@ extension OnboardingView {
                 .font(.system(size: 15, weight: .semibold)).foregroundStyle(on ? OB.accentText : OB.ink2)
                 .frame(width: 22).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Cloud").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
-                Text("No download. Your voice goes with your request, to the companies you agreed to.")
+                Text(state.chatGPTOnly ? "Apple on-device speech" : "Cloud").font(.system(.body, weight: .semibold)).foregroundStyle(OB.ink)
+                Text(state.chatGPTOnly ? "No download. macOS transcribes supported languages on this Mac." : "No download. Your voice goes with your request, to the companies you agreed to.")
                     .font(.callout).foregroundStyle(OB.ink2).fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             if on {
-                OBStatusTag(on: true, onText: "In use").obLabel("Cloud speech to text: in use")
+                OBStatusTag(on: true, onText: "In use").obLabel(state.chatGPTOnly ? "On-device speech to text: in use" : "Cloud speech to text: in use")
             } else {
                 Button("Use") { state.speechModel = "" }
                     .buttonStyle(OBSecondaryButton())
-                    .obControl("Use cloud speech to text", hint: "Sends your voice with your request instead of keeping it on this Mac")
+                    .obControl(state.chatGPTOnly ? "Use on-device speech to text" : "Use cloud speech to text", hint: state.chatGPTOnly ? "Uses Apple speech recognition on this Mac" : "Sends your voice with your request instead of keeping it on this Mac")
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
