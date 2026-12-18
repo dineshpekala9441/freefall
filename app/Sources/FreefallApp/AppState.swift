@@ -354,6 +354,7 @@ final class AppState: ObservableObject {
     private var localVoice = LocalVoiceEndpoint()
     private var localVoiceGeneration = UUID()
     private var localVoiceTask: Task<Void, Never>?
+    private var localVoiceStreaming = false
     private var localVoiceWaitingUntil: TimeInterval = 0
     private var localVoiceResumeAt: TimeInterval = 0
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
@@ -955,6 +956,10 @@ final class AppState: ObservableObject {
         cfg.mode = effectiveMode
         cfg.driveConsent = driveConsent
         cfg.captureMode = captureMode
+        if speed >= 0.75 {
+            cfg.capture.maxFPS = 6
+            cfg.capture.heartbeat = 0.5
+        }
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
         cfg.confirmations = chatGPTOnly || confirmRisky
         cfg.confirmCountdown = Double(countdown)
@@ -1465,6 +1470,7 @@ final class AppState: ObservableObject {
     }
 
     private func startLocalLiveMicrophone() {
+        localVoice = LocalVoiceEndpoint(silenceChunks: speed >= 0.75 ? 12 : 18)
         mic.deviceID = chosenMicrophone
         beginAudioCapture(requiresLive: true)
         do { try mic.start() } catch {
@@ -1484,11 +1490,15 @@ final class AppState: ObservableObject {
         // Do not transcribe our own spoken reply, or queue background speech
         // while a command is being recognized or executed.
         if session.isSpeakingOnDevice || current != nil || localVoiceTask != nil || now < localVoiceWaitingUntil {
+            if localVoiceStreaming {
+                session.cancelAudio()
+                localVoiceStreaming = false
+            }
             localVoice.reset()
             localVoiceResumeAt = now + 0.45
             return
         }
-        guard now >= localVoiceResumeAt, let recording = localVoice.append(chunk) else { return }
+        guard now >= localVoiceResumeAt else { return }
         if let model = localLiveModel {
             // Only the app-owned, authenticated local brain may receive PCM,
             // and it must explicitly report the selected on-device recognizer.
@@ -1497,15 +1507,34 @@ final class AppState: ObservableObject {
                 overlay.model.showError("Local speech model unavailable")
                 return
             }
-            localVoiceWaitingUntil = now + 30
-            liveDetail = "Recognizing with \(LocalSpeechModel.named(model)?.name ?? "local speech model")"
-            session.resumeInput()
-            session.beginTalk()
-            audioSeq &+= 1
-            session.sendAudio(recording, seq: audioSeq)
-            session.endAudio()
+            let update = localVoice.ingest(chunk)
+            switch update {
+            case .waiting, .discarded:
+                return
+            case .audio(let audio):
+                if !localVoiceStreaming {
+                    session.resumeInput()
+                    session.beginTalk()
+                    localVoiceStreaming = true
+                }
+                audioSeq &+= 1
+                session.sendAudio(audio, seq: audioSeq)
+            case .finished(let recording, let tail):
+                let audio = localVoiceStreaming ? tail : recording
+                if !localVoiceStreaming {
+                    session.resumeInput()
+                    session.beginTalk()
+                }
+                audioSeq &+= 1
+                session.sendAudio(audio, seq: audioSeq)
+                localVoiceStreaming = false
+                localVoiceWaitingUntil = now + 30
+                liveDetail = "Recognizing with \(LocalSpeechModel.named(model)?.name ?? "local speech model")"
+                session.endAudio()
+            }
             return
         }
+        guard let recording = localVoice.append(chunk) else { return }
         let generation = localVoiceGeneration
         let locale = SpeechFallback.locale(voiceLanguage: voiceLanguage)
         liveDetail = "Recognizing on this Mac"
@@ -1533,6 +1562,8 @@ final class AppState: ObservableObject {
         localVoiceGeneration = UUID()
         localVoiceTask?.cancel()
         localVoiceTask = nil
+        if localVoiceStreaming { session?.cancelAudio() }
+        localVoiceStreaming = false
         localVoice.reset()
         localVoiceWaitingUntil = 0
         localVoiceResumeAt = 0

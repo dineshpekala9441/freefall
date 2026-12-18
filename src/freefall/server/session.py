@@ -764,6 +764,9 @@ class Session:
                 # Readers wake on a push; this frame may only match now that
                 # its capture time is known (_settle, ring.shows_after).
                 self.ring.notify()
+            case "input.audio.cancel":
+                self.audio_overflow = False
+                self.drop_audio()
             case "input.audio.end":
                 if self.audio_overflow:
                     self.audio_overflow = False

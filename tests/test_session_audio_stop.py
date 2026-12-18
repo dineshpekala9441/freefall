@@ -13,6 +13,24 @@ from freefall.server.session import HEADER, Session
 from test_server import frame
 
 
+def test_cancel_partial_audio_does_not_submit_a_task():
+    async def run():
+        async def send(raw):
+            pass
+
+        session = Session(Config(provider="fake", decider="fake", stt="fake"), ws=SimpleNamespace(send=send))
+        try:
+            await session.receive(HEADER.pack(2, 0.6, 1) + b"\x00\x20" * 2400)
+            assert session.audio
+            await session.receive(json.dumps({"type": "input.audio.cancel", "data": {}}))
+            assert not session.audio and session.early is None and session.transcription is None
+            assert session.job is None
+        finally:
+            await session.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("scope", ["escape", "user-input"])
 def test_stop_cancels_the_planner_before_waiting_for_speech_cleanup(monkeypatch, scope):
     async def run():
