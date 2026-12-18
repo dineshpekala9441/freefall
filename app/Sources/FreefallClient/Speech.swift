@@ -87,6 +87,7 @@ public final class SystemSpeech: SpeechEngine {
     }
 
     public func stop() { synth.stopSpeaking(at: .immediate) }
+    public var isSpeaking: Bool { synth.isSpeaking }
 
     /// Installed voices for the Settings picker: (identifier, "Name (language)").
     public static var voices: [(id: String, name: String)] {

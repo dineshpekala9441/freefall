@@ -107,6 +107,7 @@ public struct SessionEvents {
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
+    public var stoppedByUser: () -> Void = {}
     public var axQuery: (AXQuery, Int, Double) -> Void = { _, _, _ in }  // (query, elements, ms)
     /// A point or ink line was shown on the overlay.
     public var guide: (GuideMark) -> Void = { _ in }
@@ -250,6 +251,7 @@ public final class ClientSession {
 
     /// Silence now (talk shortcut, Esc). Queued lines are dropped too.
     public func stopSpeaking() { speaker?.stop() }
+    public var isSpeakingOnDevice: Bool { (speaker as? SystemSpeech)?.isSpeaking == true }
 
     /// One Esc: stop talking and wipe the drawings (the brain hears it).
     /// Esc twice still stops everything.
@@ -511,6 +513,12 @@ public final class ClientSession {
     public func sendText(_ text: String, replay: Bool = false) {
         resumeInput()
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
+    }
+
+    /// A locally recognized hands-free utterance uses the normal spoken-task path.
+    public func sendSpokenText(_ text: String) {
+        resumeInput()
+        send(EventType.inputTextAppend, InputTextAppend(text: text, spoken: true))
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
@@ -1353,12 +1361,14 @@ public final class ClientSession {
             halt(nack: .escape)
             stopped = true
             overlay?.model.set(state: .paused, text: "Stopped")
+            events.stoppedByUser()
         }
     }
 
     public func userStop() {
         stopped = true
         halt(nack: .escape)
+        events.stoppedByUser()
     }
 
     /// Cancel pending work, release held input, tell the brain.

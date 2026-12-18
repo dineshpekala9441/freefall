@@ -154,6 +154,7 @@ final class AppState: ObservableObject {
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String {
         didSet {
+            if provider != oldValue && localLive { endLive(notify: false) }
             defaults.set(provider, forKey: "provider")
             if !pickingFirstModel { providerPickedForMe = false }  // the user chose: never picked again
         }
@@ -338,6 +339,12 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
+    private var localLive = false
+    private var localVoice = LocalVoiceEndpoint()
+    private var localVoiceGeneration = UUID()
+    private var localVoiceTask: Task<Void, Never>?
+    private var localVoiceWaitingUntil: TimeInterval = 0
+    private var localVoiceResumeAt: TimeInterval = 0
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
     @Published var speechModel: String {
         didSet {
@@ -741,6 +748,7 @@ final class AppState: ObservableObject {
 
     /// Start the local brain if needed (and allowed), then open the session.
     func connect() {
+        if localLive { endLive(notify: false) }
         reconnectWork?.cancel()  // a connect now replaces a scheduled retry
         reconnectWork = nil
         let attempt = UUID()
@@ -832,6 +840,7 @@ final class AppState: ObservableObject {
     /// mode change reconnected Live): Live turns off and closes the mic
     /// instead of showing Listening with audio going nowhere.
     private func endLiveWithoutSession() {
+        if chatGPTOnly { wantsLive = false }
         guard live else { return }
         endLive(notify: false)
         overlay.model.showError("No brain to talk to: Live is off")
@@ -996,6 +1005,10 @@ final class AppState: ObservableObject {
             } else if self.live {
                 self.endLive(notify: false)
             }
+            if self.wantsLive && self.chatGPTOnly {
+                self.wantsLive = false
+                self.setLive(true)
+            }
         }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
@@ -1005,6 +1018,7 @@ final class AppState: ObservableObject {
             // Monitoring) would only fail again.
             let lost = self.status == .connected || self.reconnectAttempt > 0
             self.status = .unreachable(why)
+            if self.chatGPTOnly { self.wantsLive = false }
             self.failPending(why)
             if self.live { self.endLive(notify: false) }
             if lost { self.recover(after: why) }
@@ -1014,6 +1028,9 @@ final class AppState: ObservableObject {
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
         }
+        s.events.stoppedByUser = { [weak self] in
+            if self?.localLive == true { self?.endLive(notify: false) }
+        }
         s.events.say = { [weak self] text in
             self?.demoSaid = text
             self?.showAnswer(text)
@@ -1022,12 +1039,16 @@ final class AppState: ObservableObject {
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
-        s.events.task = { [weak self] t in self?.taskUpdated(t) }
+        s.events.task = { [weak self] t in
+            self?.taskUpdated(t)
+            if t.state != "active" { self?.localVoiceWaitingUntil = 0 }
+        }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
         }
         s.events.error = { [weak self] e in
+            self?.localVoiceWaitingUntil = 0
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
             // The overlay shows the short line (ClientSession); when that
             // line could not say it all, the card has the whole reason.
@@ -1187,6 +1208,7 @@ final class AppState: ObservableObject {
 
     func stop() {
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
+        if localLive { endLive(notify: false) }
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
     }
@@ -1203,6 +1225,7 @@ final class AppState: ObservableObject {
     /// Starts the watchdog for one capture run and wires the mic callbacks to
     /// that run's generation, so a late callback from an earlier run is ignored.
     private func beginAudioCapture(requiresLive: Bool) {
+        let localOnly = localLive
         audioWarningShowing = false
         audioWatchLock.lock()
         audioGeneration &+= 1
@@ -1222,6 +1245,14 @@ final class AppState: ObservableObject {
             self.audioWatchLock.unlock()
             guard current == gen else { return }
             if requiresLive && !self.live { return }
+            if localOnly {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.localLive, self.audioGeneration == gen else { return }
+                    self.acceptLocalVoice(c)
+                }
+                self.noteAudio(gen, at: self.audioClock())
+                return
+            }
             self.audioSeq &+= 1
             self.session?.sendAudio(c, seq: self.audioSeq)
             self.noteAudio(gen, at: self.audioClock())
@@ -1311,11 +1342,10 @@ final class AppState: ObservableObject {
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
-        if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
+        if on == live { return }
         if chatGPTOnly {
-            wantsLive = false
-            overlay.model.showError("ChatGPT-only mode uses push-to-talk or text; Live is disabled.")
+            startLocalLive()
             return
         }
         // Live streams the mic to its model: refused while the voice stays on
@@ -1347,13 +1377,100 @@ final class AppState: ObservableObject {
         overlay.model.set(state: .listening)
     }
 
+    /// Hands-free speech for the ChatGPT plan. Audio is segmented and recognized
+    /// on the Mac, and only the completed transcript goes to the normal planner.
+    private func startLocalLive() {
+        guard disclosureAccepted else {
+            wantsLive = true; needsDisclosure = true; showDisclosure(); return
+        }
+        if let problem = checkReadiness(for: .spoken) {
+            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+            return
+        }
+        guard status == .connected, session != nil else {
+            wantsLive = true
+            if status != .connecting { connect() }
+            return
+        }
+        if listening { stopListening() }
+        let recognizer = AppleOnDeviceSpeech()
+        let locale = SpeechFallback.locale(voiceLanguage: voiceLanguage)
+        guard recognizer.supportsOnDevice(locale) else {
+            overlay.model.showError("On-device speech is unavailable for this language.")
+            return
+        }
+        localLive = true
+        live = true
+        liveDetail = "Authorizing on-device speech"
+        localVoiceGeneration = UUID()
+        let generation = localVoiceGeneration
+        Task { @MainActor [weak self] in
+            let allowed = await recognizer.authorize()
+            guard let self, self.localLive, self.localVoiceGeneration == generation, self.chatGPTOnly else { return }
+            guard allowed else {
+                self.endLive(notify: false)
+                self.overlay.model.showError("Allow Speech Recognition in System Settings.")
+                return
+            }
+            self.mic.deviceID = self.chosenMicrophone
+            self.beginAudioCapture(requiresLive: true)
+            do { try self.mic.start() } catch {
+                self.endLive(notify: false)
+                self.overlay.model.showError("Microphone unavailable")
+                return
+            }
+            self.liveDetail = "Listening on this Mac"
+            self.overlay.model.set(state: .listening)
+        }
+    }
+
+    private func acceptLocalVoice(_ chunk: Data) {
+        let now = audioClock()
+        guard let session, status == .connected, chatGPTOnly, disclosureAccepted else {
+            endLive(notify: false); return
+        }
+        // Do not transcribe our own spoken reply, or queue background speech
+        // while a command is being recognized or executed.
+        if session.isSpeakingOnDevice || current != nil || localVoiceTask != nil || now < localVoiceWaitingUntil {
+            localVoice.reset()
+            localVoiceResumeAt = now + 0.45
+            return
+        }
+        guard now >= localVoiceResumeAt, let recording = localVoice.append(chunk) else { return }
+        let generation = localVoiceGeneration
+        let locale = SpeechFallback.locale(voiceLanguage: voiceLanguage)
+        liveDetail = "Recognizing on this Mac"
+        localVoiceTask = Task { @MainActor [weak self] in
+            let text = try? await AppleOnDeviceSpeech().transcribe(recording, locale: locale)
+            guard let self, self.localLive, self.localVoiceGeneration == generation, self.chatGPTOnly,
+                  self.session === session, self.disclosureAccepted else { return }
+            self.localVoiceTask = nil
+            self.liveDetail = "Listening on this Mac"
+            guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
+            if ["stop", "stop listening", "turn off live"].contains(text.lowercased().trimmingCharacters(in: .punctuationCharacters)) {
+                self.stop()
+                return
+            }
+            self.localVoiceWaitingUntil = self.audioClock() + 15
+            session.sendSpokenText(text)
+        }
+    }
+
     func endLive(notify: Bool) {
         guard live else { return }
+        let wasLocal = localLive
+        localLive = false
+        localVoiceGeneration = UUID()
+        localVoiceTask?.cancel()
+        localVoiceTask = nil
+        localVoice.reset()
+        localVoiceWaitingUntil = 0
+        localVoiceResumeAt = 0
         live = false
         liveDetail = nil
         mic.stop()
         endAudioCapture()
-        if notify { session?.stopLive() }
+        if notify && !wasLocal { session?.stopLive() }
         overlay.model.setMicLevel(0)
         overlay.model.set(state: .idle)
     }
