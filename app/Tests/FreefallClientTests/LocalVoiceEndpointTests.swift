@@ -43,4 +43,26 @@ import Testing
         #expect(recording == streamed)
         #expect(streamed.count == 25 * voice.count)
     }
+
+    @Test func hearsQuietWordsAndWithdrawsShortPauseOnContinuation() {
+        var endpoint = LocalVoiceEndpoint(silenceChunks: 17)
+        let quietWord = PCMChunker.littleEndian(Array(repeating: 210, count: 960))
+        for _ in 0..<12 { #expect(endpoint.append(silence) == nil) }
+        for chunk in [quietWord, silence, quietWord, silence, quietWord, quietWord] {
+            #expect(endpoint.append(chunk) == nil)
+        }
+        for _ in 0..<6 { #expect(endpoint.append(silence) == nil) }
+        endpoint.preferShortPause()
+        #expect(endpoint.append(quietWord) == nil)
+        for _ in 0..<16 { #expect(endpoint.append(silence) == nil) }
+        #expect(endpoint.append(silence) != nil)
+    }
+
+    @Test func recognizedShortcutCanFinishIn360Milliseconds() {
+        var endpoint = LocalVoiceEndpoint(silenceChunks: 17)
+        for _ in 0..<8 { #expect(endpoint.append(voice) == nil) }
+        for _ in 0..<8 { #expect(endpoint.append(silence) == nil) }
+        endpoint.preferShortPause()
+        #expect(endpoint.append(silence) != nil)
+    }
 }

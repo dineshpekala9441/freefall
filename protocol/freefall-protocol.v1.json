@@ -86,7 +86,7 @@
       "allOf": [
         {"if": {"properties": {"type": {"const": "session.create"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/SessionCreate"}}}},
         {"if": {"properties": {"type": {"const": "input.text.append"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputTextAppend"}}}},
-        {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "input.audio.end"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputAudioEnd"}}}},
         {"if": {"properties": {"type": {"const": "input.audio.cancel"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "computer.command.results"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/CommandResults"}}}},
         {"if": {"properties": {"type": {"const": "computer.input.nack"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InputNack"}}}},
@@ -122,8 +122,18 @@
       "description": "The brain always fills id, session and ts.",
       "required": ["type", "id", "session", "ts", "data"]
     },
+    "InputAudioEnd": {
+      "x-events": ["input.audio.end"], "x-direction": "client-to-brain",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "pointer": {"type": "object", "required": ["x", "y"], "additionalProperties": false,
+          "properties": {"x": {"type": "number"}, "y": {"type": "number"}}},
+        "local_live": {"type": "boolean", "description": "Hands-free utterance from the authenticated Mac client."}
+      },
+      "examples": [{}, {"pointer": {"x": 15, "y": 20}, "local_live": true}]
+    },
     "Empty": {
-      "x-events": ["input.audio.end", "input.audio.cancel", "live.stop"], "x-direction": "client-to-brain",
+      "x-events": ["input.audio.cancel", "live.stop"], "x-direction": "client-to-brain",
       "type": "object", "additionalProperties": false, "properties": {},
       "examples": [{}]
     },

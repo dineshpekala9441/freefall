@@ -187,6 +187,37 @@ def _quoted(s: str) -> str | None:
     return None
 
 
+# Only complete Telugu phrases map to existing gated commands. Leave arbitrary
+# names and longer requests in the original language for the planner.
+_TELUGU_APPS = {
+    "క్యాలిక్యులేటర్": "Calculator",
+    "కాలిక్యులేటర్": "Calculator",
+    "క్యాల్కులేటర్": "Calculator",
+    "సఫారీ": "Safari",
+    "సఫారి": "Safari",
+    "మ్యూజిక్": "Music",
+    "మెయిల్": "Mail",
+    "నోట్స్": "Notes",
+    "బ్రేవ్": "Brave Browser",
+    "క్రోమ్": "Google Chrome",
+    "వాట్సాప్": "WhatsApp",
+    "ఫైండర్": "Finder",
+    "క్యాలెండర్": "Calendar",
+}
+_TELUGU_SCROLL = re.compile(r"(కిందికి|క్రిందికి|కిందకు|పైకి) స్క్రోల్(?: చేయి| చెయ్| చేయండి)?")
+_TELUGU_OPEN = re.compile(r"(\S+) (?:తెరువు|తెరవండి|ఓపెన్ (?:చేయి|చెయ్|చేయండి))")
+
+
+def telugu_command(text: str) -> str:
+    phrase = " ".join(text.split()).rstrip(".!।")
+    if opened := _TELUGU_OPEN.fullmatch(phrase):
+        if app := _TELUGU_APPS.get(opened[1]):
+            return f"open {app}"
+    if scroll := _TELUGU_SCROLL.fullmatch(phrase):
+        return "scroll up" if scroll[1] == "పైకి" else "scroll down"
+    return text
+
+
 def match(
     text: str,
     *,
@@ -208,6 +239,8 @@ def match(
         return None
     # Do this before stripping sentence punctuation: a final dot or ! may
     # belong to the address. Keep multi-part requests on the planner path.
+    if resolve_platform(platform) == "macos" and any("\u0c00" <= char <= "\u0c7f" for char in text):
+        text = telugu_command(text)
     request = _POLITE.sub("", text.strip())
     if please := _PLEASE_SUFFIX.search(request):
         request = request[: please.start()].rstrip().removesuffix(",")
@@ -294,6 +327,8 @@ def match(
         # the user's explicit folder request distinct from opening Music.app.
         if resolve_platform(platform) == "macos" and name.lower() == "music":
             return Intent("open", text="~/Music" if folder_requested else "Music.app")
+        if resolve_platform(platform) == "macos" and not folder_requested:
+            name = {"chrome": "Google Chrome", "brave": "Brave Browser"}.get(name.lower(), name)
         return Intent("open", text=name)
 
     m = _SCROLL.match(low)

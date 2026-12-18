@@ -126,6 +126,12 @@ struct SpeechRecognitionSection: View {
                     Text($0.name + " (on this Mac)").tag($0.id)
                 }
             }
+            Picker("Language", selection: Binding(get: { state.voiceLanguage }, set: selectLanguage)) {
+                ForEach(BrainLaunch.Voice.languages, id: \.code) { language in
+                    Text(language.name).tag(language.code)
+                        .disabled(language.code == "te" && models.state("indic:te") != .ready)
+                }
+            }
             Text(note).font(T.callout).foregroundStyle(P.ink2)
         }
         .onAppear { models.refresh() }
@@ -173,7 +179,28 @@ struct SpeechRecognitionSection: View {
         }
     }
 
+    private func selectLanguage(_ code: String) {
+        state.voiceLanguage = code
+        if code == "te" && state.speechModel != "indic:te" {
+            state.speechModel = "indic:te"
+            return
+        }
+        if state.speechModel == "indic:te", !code.isEmpty, code != "te", models.state("parakeet:v3") == .ready {
+            state.speechModel = "parakeet:v3"
+            return
+        }
+        if state.live && state.chatGPTOnly {
+            state.endLive(notify: true)
+            state.wantsLive = true
+        }
+        state.brainSettingsChanged()
+    }
+
     var note: String {
+        if state.speechModel == "indic:te" {
+            if models.state("parakeet:v3") != .ready { return "Download Parakeet v3 too for English and Telugu." }
+            return "Choose Detect automatically for English and Telugu, or Telugu for Telugu only."
+        }
         if state.chatGPTOnly { return "Speech recognition stays on this Mac. Only the text of your request goes to ChatGPT." }
         return state.speechModel.isEmpty
             ? "Your voice goes to a cloud service. Download a model below (from Hugging Face) to transcribe on this Mac instead, with no key."

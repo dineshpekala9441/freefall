@@ -361,6 +361,8 @@ final class AppState: ObservableObject {
     @Published var speechModel: String {
         didSet {
             guard speechModel != oldValue else { return }
+            if speechModel != "indic:te" && voiceLanguage == "te" { voiceLanguage = "" }
+            if speechModel == "indic:te" && voiceLanguage != "te" { voiceLanguage = "" }
             defaults.set(speechModel, forKey: "speechModel")
             if localLive {
                 endLive(notify: true)
@@ -1054,6 +1056,15 @@ final class AppState: ObservableObject {
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
             if !l.on && self.live { self.endLive(notify: false) }
         }
+        s.events.liveTranscript = { [weak self, weak s] transcript in
+            guard let self, self.session === s, self.localLive, transcript.role == "user" else { return }
+            if transcript.final == false, self.speed >= 0.75, self.localVoiceStreaming {
+                self.localVoice.preferShortPause()
+            } else if transcript.final == true {
+                self.localVoiceWaitingUntil = 0
+                self.refreshLocalLiveDetail()
+            }
+        }
         s.events.stoppedByUser = { [weak self] in
             if self?.localLive == true { self?.endLive(notify: false) }
         }
@@ -1072,10 +1083,8 @@ final class AppState: ObservableObject {
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
         s.events.task = { [weak self] t in
             self?.taskUpdated(t)
-            if t.state != "active" {
-                self?.localVoiceWaitingUntil = 0
-                self?.refreshLocalLiveDetail()
-            }
+            self?.localVoiceWaitingUntil = 0
+            self?.refreshLocalLiveDetail()
         }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
@@ -1465,12 +1474,16 @@ final class AppState: ObservableObject {
 
     private func refreshLocalLiveDetail() {
         guard localLive else { return }
+        if localLiveModel == "indic:te" && voiceLanguage.isEmpty {
+            liveDetail = "Listening · తెలుగు / English"
+            return
+        }
         liveDetail = localLiveModel.flatMap { LocalSpeechModel.named($0)?.name }.map { "Listening with \($0) on this Mac" }
             ?? "Listening on this Mac"
     }
 
     private func startLocalLiveMicrophone() {
-        localVoice = LocalVoiceEndpoint(silenceChunks: speed >= 0.75 ? 12 : 18)
+        localVoice = LocalVoiceEndpoint(silenceChunks: speed >= 0.75 ? 17 : 20)
         mic.deviceID = chosenMicrophone
         beginAudioCapture(requiresLive: true)
         do { try mic.start() } catch {
@@ -1487,15 +1500,16 @@ final class AppState: ObservableObject {
         guard let session, status == .connected, chatGPTOnly, disclosureAccepted else {
             endLive(notify: false); return
         }
-        // Do not transcribe our own spoken reply, or queue background speech
-        // while a command is being recognized or executed.
-        if session.isSpeakingOnDevice || current != nil || localVoiceTask != nil || now < localVoiceWaitingUntil {
+        // Keep listening while the planner works so a spoken stop or correction
+        // can interrupt it. Suppress speaker bleed during on-device playback.
+        if session.isSpeakingOnDevice || localVoiceTask != nil || now < localVoiceWaitingUntil
+            || (localLiveModel == nil && current != nil) {
             if localVoiceStreaming {
                 session.cancelAudio()
                 localVoiceStreaming = false
             }
             localVoice.reset()
-            localVoiceResumeAt = now + 0.45
+            if session.isSpeakingOnDevice { localVoiceResumeAt = now + 0.12 }
             return
         }
         guard now >= localVoiceResumeAt else { return }
@@ -1509,7 +1523,14 @@ final class AppState: ObservableObject {
             }
             let update = localVoice.ingest(chunk)
             switch update {
-            case .waiting, .discarded:
+            case .waiting:
+                return
+            case .discarded:
+                if localVoiceStreaming {
+                    session.cancelAudio()
+                    localVoiceStreaming = false
+                    overlay.model.showError("Request too long. Try shorter phrases.")
+                }
                 return
             case .audio(let audio):
                 if !localVoiceStreaming {
@@ -1528,9 +1549,9 @@ final class AppState: ObservableObject {
                 audioSeq &+= 1
                 session.sendAudio(audio, seq: audioSeq)
                 localVoiceStreaming = false
-                localVoiceWaitingUntil = now + 30
+                localVoiceWaitingUntil = now + 5
                 liveDetail = "Recognizing with \(LocalSpeechModel.named(model)?.name ?? "local speech model")"
-                session.endAudio()
+                session.endAudio(localLive: true)
             }
             return
         }

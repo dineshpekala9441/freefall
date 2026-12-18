@@ -615,6 +615,9 @@ class Session:
                 if not early_enabled(self.cfg):
                     return
                 self.early = EarlyTranscriber(make_stt(self.cfg.stt, self.cfg), 24000)
+                if self.local_voice:
+                    self.early.pause_ms = 180
+                    self.early.min_db = -49.0
             except Exception:
                 return  # a bad setting or STT: transcribe at release as before
         self.early.feed(payload, self.audio)
@@ -647,7 +650,22 @@ class Session:
         tags dropped, a stop word stops, anything else is the user's task)."""
         await self.listen(b"", transcript=text)
 
-    async def listen(self, pcm, early=None, transcript: str | None = None):
+    @property
+    def local_voice(self) -> bool:
+        return self.owner and self.cfg.chatgpt_only and is_local(self.cfg.stt)
+
+    async def preview_voice(self):
+        if self.early is None or not self.local_voice:
+            return
+        text = clean_transcript(self.early.preview() or "")
+        if not text:
+            return
+        # Shorten the pause for a complete shortcut. Never dispatch a preview.
+        intent = instant.match(text, platform=self.platform)
+        if is_stop(text) or (intent and intent.kind in {"scroll", "repeat", "open"}):
+            await self.emit("live.transcript", role="user", text=text, final=False)
+
+    async def listen(self, pcm, early=None, transcript: str | None = None, *, local_live=False):
         try:
             failure = None
             text = transcript
@@ -673,8 +691,28 @@ class Session:
                 failure = "Heard stop. Could not stop the task."
                 await self.stop()
                 return
+            interrupted = None
+            if local_live and self.local_voice:
+                await self.emit("live.transcript", role="user", text=text, final=True)
+                # Isolated filler sounds are common on an open mic. They must
+                # never interrupt a plan or become stand-alone commands.
+                if text.casefold().strip(" .!?,।") in {"uh", "um", "hmm", "mm", "yeah", "ఆ", "అం", "ఊ"}:
+                    return
+                if self.current in self.user_tasks and self.turn_busy():
+                    # Redirect only an active user task. Never interpret speech
+                    # as approval, or overlap a command awaiting its result.
+                    if self.pending or self.stopping or self.acting or self.status == "Waiting":
+                        await self.emit("error", code="audio_busy", message="Finish the current action or say stop")
+                        return
+                    interrupted = self.tasks.get(self.current).title
+                    await self.stop(notify=False)
+                    await self.label("Listening")
+                    await self.publish_tasks()
             if not self.guard_tripped():
-                await self.start(text, user=True)  # spoken by the user
+                if interrupted:
+                    await self.start(text, user=True, interrupted=interrupted)
+                else:
+                    await self.start(text, user=True)
         except MissingSTTKey as exc:
             await self.audio_error(
                 _fit(
@@ -729,6 +767,8 @@ class Session:
     async def receive(self, msg):
         if isinstance(msg, bytes):
             self.media(msg)
+            if msg[0] == 2 and self.early is not None:
+                await self.preview_voice()
             return
         event = json.loads(msg)
         d = event["data"]
@@ -791,7 +831,8 @@ class Session:
                 # were released (instant commands).
                 self.request_pointer = _point(d.get("pointer"))
                 early, self.early = self.early, None
-                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early))
+                local_live = d.get("local_live") is True and self.local_voice
+                self.transcription = asyncio.create_task(self.listen(bytes(self.audio), early, local_live=local_live))
                 self.audio.clear()
             case "input.text.append":
                 replay = d.get("replay", False)
@@ -1096,7 +1137,7 @@ class Session:
             envs = self.cfg.key_envs.get(vendor) or [vendor.upper() + "_API_KEY"]
             raise MissingKey(vendor, envs[0], self.platform)
 
-    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False):
+    async def start(self, text, mode=None, provider=None, decider=None, key=None, user=False, *, interrupted=None):
         """user=True only for tasks the user started in the app (typed, spoken,
         re-activated user task): their origin is "user" and the app may
         remember them. Live delegation, MCP clients and model-added tasks are not."""
@@ -1136,6 +1177,15 @@ class Session:
         except Exception:
             self.mode = previous
             raise
+        if interrupted:
+            hint = history_hint([(interrupted[:500], "Interrupted. Follow the latest instruction.", True)])
+            b.hints.append(hint)
+            b.private_hints.append(hint)
+        if self.cfg.stt == "indic:te" and any("\u0c00" <= char <= "\u0c7f" for char in text):
+            b.hints.append(
+                "The user spoke Telugu, possibly with English app names written phonetically. "
+                "Reply in Telugu. If the app or action is ambiguous, ask before acting."
+            )
         t = self.tasks.activate(key) if key else self.tasks.add(text, activate=True)
         if self.telemetry:
             self.telemetry.event("task_start", task_id=t.id, mode=self.mode)

@@ -615,3 +615,14 @@ def test_open_refusals_stay_instant_and_never_call_planner(
 
     asyncio.run(run())
     assert net.calls == []
+
+
+def test_telugu_shortcuts_only_match_complete_known_commands_on_mac():
+    from freefall.instant import match
+
+    assert match("క్యాలిక్యులేటర్ తెరవండి.", platform="macos").text == "Calculator"
+    assert match("Open Chrome.", platform="macos").text == "Google Chrome"
+    assert match("కిందికి స్క్రోల్ చేయండి", platform="macos").dy > 0
+    assert match("సఫారీ ఓపెన్ చేయి", platform="macos").text == "Safari"
+    assert match("సఫారీ ఓపెన్ చేయి", platform="windows") is None
+    assert match("మెయిల్ తెరవండి మరియు సందేశం రాయండి", platform="macos") is None

@@ -76,7 +76,11 @@ public final class SystemSpeech: SpeechEngine {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return nil }
         let u = AVSpeechUtterance(string: t)
-        u.voice = voice
+        if t.unicodeScalars.contains(where: { (0x0C00...0x0C7F).contains($0.value) }) {
+            u.voice = AVSpeechSynthesisVoice.speechVoices().first { $0.language.hasPrefix("te-") } ?? voice
+        } else {
+            u.voice = voice
+        }
         u.rate = rate
         return u
     }

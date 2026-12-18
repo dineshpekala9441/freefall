@@ -96,6 +96,7 @@ class EarlyTranscriber:
     _snap_len: int | None = None  # bytes of the recording the running transcription covers
     _valid: bool = False  # only quiet audio arrived after the snapshot
     _task: asyncio.Task | None = None
+    _previewed: bool = False
     _rest: bytes = b""  # an incomplete window carried to the next chunk
 
     @property
@@ -150,8 +151,17 @@ class EarlyTranscriber:
             return  # no event loop: the caller transcribes at the end as before
         self._snap_len = len(pcm)
         self._valid = True
+        self._previewed = False
         self.stats.started += 1
         self._task = loop.create_task(self.stt.transcribe(pcm, self.rate))
+
+    def preview(self) -> str | None:
+        """Read a ready hypothesis once, keeping it invalidatable until release."""
+        task = self._task
+        if self._previewed or not self._valid or task is None or not task.done() or task.cancelled():
+            return None
+        self._previewed = True
+        return None if task.exception() else task.result()
 
     async def take(self) -> str | None:
         """The early transcript when it covers everything that was said, else None.

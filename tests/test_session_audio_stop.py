@@ -84,3 +84,53 @@ def test_stop_cancels_the_planner_before_waiting_for_speech_cleanup(monkeypatch,
             await session.close()
 
     asyncio.run(asyncio.wait_for(run(), 3))
+
+
+@pytest.mark.parametrize("text", ["ఆపు", "ఆపండి", "stop", "కిందికి స్క్రోల్ చేయండి"])
+def test_local_live_interrupts_active_planning_only_after_recognition(text):
+    async def run():
+        events = []
+
+        async def send(raw):
+            events.append(json.loads(raw))
+
+        session = Session(Config(stt="indic:te", chatgpt_only=True), ws=SimpleNamespace(send=send))
+        session.owner = True
+        task = session.tasks.add("find the calendar", activate=True)
+        session.user_tasks.add(task.id)
+        session.current = task.id
+        old_job = session.job = asyncio.create_task(asyncio.sleep(10))
+        session.status = "Thinking"
+        try:
+            await session.listen(b"", transcript=text, local_live=True)
+            assert old_job.cancelled()
+            assert task.id in session.stopped
+            if "స్క్రోల్" in text:
+                assert session.current != task.id
+                assert session.tasks.active().title == text
+            else:
+                assert session.current is None and session.status == "Paused"
+            assert not any(e["type"] == "computer.commands" for e in events)
+        finally:
+            await session.close()
+
+    asyncio.run(run())
+
+
+def test_new_speech_never_answers_a_confirmation():
+    async def run():
+        session = Session(Config(stt="indic:te", chatgpt_only=True))
+        session.owner = True
+        task = session.tasks.add("write a message", activate=True)
+        session.user_tasks.add(task.id)
+        session.current = task.id
+        session.job = asyncio.create_task(asyncio.sleep(10))
+        session.pending["confirm"] = asyncio.get_running_loop().create_future()
+        try:
+            await session.listen(b"", transcript="yes", local_live=True)
+            assert not session.pending["confirm"].done()
+            assert session.current == task.id and not session.job.done()
+        finally:
+            await session.close()
+
+    asyncio.run(run())
